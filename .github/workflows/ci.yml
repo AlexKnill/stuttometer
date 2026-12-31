@@ -16,7 +16,7 @@ jobs:
       - run: cmake --build build --config Release --parallel --target stall_probe
       - uses: actions/upload-artifact@v4
         with:
-          name: stall-probe
+          name: heartbeat-probe
           path: build/**/Release/stall_probe.exe
           if-no-files-found: error
           retention-days: 30
