@@ -1,6 +1,67 @@
 #include "stuttometer/system_stall.hpp"
 
+#include <algorithm>
+#include <map>
+
 namespace stuttometer {
+namespace {
+
+struct Span {
+    uint64_t from{0};
+    uint64_t to{0};
+
+    uint64_t length() const noexcept { return to - from; }
+};
+
+// The longest stretch of [from, to] without a mark. The marks are sorted and inside [from, to].
+Span longest_silence(const std::vector<uint64_t>& marks, uint64_t from, uint64_t to) noexcept {
+    Span longest{from, from};
+    uint64_t previous = from;
+    for (const uint64_t mark : marks) {
+        if (mark - previous > longest.length()) longest = {previous, mark};
+        previous = mark;
+    }
+    if (to - previous > longest.length()) longest = {previous, to};
+    return longest;
+}
+
+uint64_t saturating_sub(uint64_t a, uint64_t b) noexcept {
+    return a > b ? a - b : 0;
+}
+
+bool is_category(const EtwEventRecord& r, EventCategory category) noexcept {
+    return r.category == static_cast<uint16_t>(category);
+}
+
+bool is_driver_call(const EtwEventRecord& r) noexcept {
+    return is_category(r, EventCategory::DPC) || is_category(r, EventCategory::ISR);
+}
+
+// True when one DPC or ISR ran for all of `silence`. A record is written when its call ends.
+bool driver_call_covers(const std::vector<EtwEventRecord>& events, Span silence, uint64_t qpc_freq) noexcept {
+    return std::any_of(events.begin(), events.end(), [&](const EtwEventRecord& r) {
+        const uint64_t ticks = (static_cast<uint64_t>(r.duration_us) * qpc_freq + 999'999) / 1'000'000;
+        return is_driver_call(r) && r.qpc_timestamp >= silence.to &&
+               saturating_sub(r.qpc_timestamp, ticks) <= silence.from;
+    });
+}
+
+// The up to two programs with the most samples, leaving out those under 10% of all samples.
+std::vector<BusyProcess> busiest_processes(const std::map<uint32_t, uint32_t>& samples_by_pid, uint32_t total) {
+    std::vector<BusyProcess> busiest;
+    for (const auto& [pid, samples] : samples_by_pid) {
+        // Pid 0 is idle and 0xFFFFFFFF is unknown.
+        if (pid == 0 || pid == UINT32_MAX || uint64_t{samples} * 10 < total) continue;
+        busiest.push_back({pid, samples, static_cast<double>(samples) / static_cast<double>(total)});
+    }
+    // The map is in pid order, so a stable sort lets the lower pid win a tie.
+    std::stable_sort(busiest.begin(), busiest.end(),
+                     [](const BusyProcess& a, const BusyProcess& b) { return a.samples > b.samples; });
+    if (busiest.size() > 2) busiest.resize(2);
+    return busiest;
+}
+
+}  // namespace
 
 StallGate::StallGate(uint64_t qpc_freq) noexcept
     : min_ticks_((qpc_freq + 19) / 20),  // 50 ms, rounded up to a whole tick
@@ -91,6 +152,150 @@ LossCounts LossHistory::lost_since(uint64_t from_qpc, LossCounts now) const noex
     const LossCounts& base = samples_[index].counts;
     if (now.events < base.events || now.buffers < base.buffers) return now;
     return {now.events - base.events, now.buffers - base.buffers};
+}
+
+std::string_view to_string(StallVerdict v) noexcept {
+    switch (v) {
+        case StallVerdict::INCONCLUSIVE:       return "inconclusive";
+        case StallVerdict::ALL_CORES_SILENT:   return "all_cores_silent";
+        case StallVerdict::INTERRUPTS_RUNNING: return "interrupts_running";
+        case StallVerdict::SOME_CORES_SILENT:  return "some_cores_silent";
+        case StallVerdict::CORES_ACTIVE:       return "cores_active";
+    }
+    return "inconclusive";
+}
+
+std::string_view to_string(StallReason r) noexcept {
+    switch (r) {
+        case StallReason::NONE:             return "none";
+        case StallReason::EVENTS_LOST:      return "events_lost";
+        case StallReason::WINDOW_CUT_SHORT: return "window_cut_short";
+        case StallReason::KERNEL_TRACE_OFF: return "kernel_trace_off";
+        case StallReason::EVENTS_LATE:      return "events_late";
+        case StallReason::TOO_FEW_CORES:    return "too_few_cores";
+        case StallReason::LONG_DRIVER_CALL: return "long_driver_call";
+        case StallReason::QUIET_BASELINE:   return "quiet_baseline";
+    }
+    return "none";
+}
+
+SystemStallAnalysis analyze_system_stall(const StallInput& in, const std::vector<CoreBeats>& cores,
+                                         const std::vector<EtwEventRecord>& events) {
+    SystemStallAnalysis result;
+    result.stall = in.stall;
+    result.heartbeat_on = in.heartbeat_on;
+
+    const uint64_t start = in.stall.start_qpc;
+    const uint64_t end = in.stall.end_qpc;
+    if (in.qpc_freq == 0 || end <= start) return result;  // not a stall, so no claim
+
+    const uint64_t gap = end - start;
+    const uint64_t slack = in.qpc_freq / 50;  // 20 ms
+    const uint64_t baseline_from = saturating_sub(start, in.qpc_freq);  // 1 second before
+    const auto to_ms = [&](uint64_t ticks) {
+        return static_cast<double>(ticks) * 1000.0 / static_cast<double>(in.qpc_freq);
+    };
+    // Added to the silence rather than taken off the gap, which could go below zero.
+    const auto is_stopped = [&](Span silence) { return silence.length() + slack >= gap; };
+
+    // Records: the stall, the baseline and whatever shows that the trace has caught up.
+    std::vector<uint64_t> stall_marks;
+    std::vector<uint64_t> baseline_marks;
+    std::vector<uint32_t> core_samples(cores.size(), 0);
+    std::map<uint32_t, uint32_t> samples_by_pid;
+    uint32_t stall_samples = 0;
+    uint32_t baseline_samples = 0;
+    bool caught_up = false;
+    for (const EtwEventRecord& r : events) {
+        const uint64_t t = r.qpc_timestamp;
+        const bool sample = is_category(r, EventCategory::PROFILE);
+        if (t > end && (sample || is_driver_call(r))) caught_up = true;
+        if (t >= baseline_from && t < start) {
+            baseline_marks.push_back(t);
+            if (sample) ++baseline_samples;
+        } else if (t >= start && t <= end) {
+            stall_marks.push_back(t);
+            if (sample) {
+                ++stall_samples;
+                ++samples_by_pid[r.pid];
+                if (r.cpu_index < core_samples.size()) ++core_samples[r.cpu_index];
+            }
+        }
+    }
+    std::sort(stall_marks.begin(), stall_marks.end());
+    std::sort(baseline_marks.begin(), baseline_marks.end());
+
+    const Span event_silence = longest_silence(stall_marks, start, end);
+    result.gap_ms = to_ms(gap);
+    result.samples_working = baseline_samples >= 20;
+    result.event_silence_ms = to_ms(event_silence.length());
+    const uint64_t baseline_silence = longest_silence(baseline_marks, baseline_from, start).length();
+    result.baseline_event_silence_ms = to_ms(baseline_silence);
+
+    // Heartbeats.
+    size_t judged = 0;
+    size_t stopped = 0;
+    std::vector<uint64_t> judged_beats;  // of all judged cores, inside the stall
+    for (size_t i = 0; i < cores.size(); ++i) {
+        const std::vector<uint64_t>& beats = cores[i].beats;
+        const auto first = std::lower_bound(beats.begin(), beats.end(), start);
+        const std::vector<uint64_t> inside(first, std::upper_bound(first, beats.end(), end));
+        const auto baseline_beats = first - std::lower_bound(beats.begin(), first, baseline_from);
+        const Span silence = longest_silence(inside, start, end);
+
+        CoreStallInfo info;
+        info.samples = core_samples[i];
+        if (in.heartbeat_on) {
+            info.beats = static_cast<uint32_t>(inside.size());
+            info.longest_gap_ms = to_ms(silence.length());
+            info.judged = cores[i].pinned && baseline_beats >= 32;
+        }
+        if (info.judged) {
+            info.stopped = is_stopped(silence);
+            ++judged;
+            if (info.stopped) ++stopped;
+            judged_beats.insert(judged_beats.end(), inside.begin(), inside.end());
+        }
+        result.cores.push_back(info);
+    }
+    if (judged > 0) {
+        std::sort(judged_beats.begin(), judged_beats.end());
+        result.beat_silence_ms = to_ms(longest_silence(judged_beats, start, end).length());
+    }
+
+    const auto conclude = [&](StallVerdict verdict, StallReason reason = StallReason::NONE) {
+        result.verdict = verdict;
+        result.reason = reason;
+        if (verdict == StallVerdict::INTERRUPTS_RUNNING) {
+            result.busiest = busiest_processes(samples_by_pid, stall_samples);
+        }
+        return result;
+    };
+    const auto inconclusive = [&](StallReason reason) { return conclude(StallVerdict::INCONCLUSIVE, reason); };
+
+    // Is the evidence complete?
+    const uint64_t recorded_from = std::max(in.window_from_qpc, in.capture_start_qpc);
+    if (in.lost.events > 0 || in.lost.buffers > 0 || in.ring_drops > 0) return inconclusive(StallReason::EVENTS_LOST);
+    if (recorded_from + in.qpc_freq * 9 / 10 > start) return inconclusive(StallReason::WINDOW_CUT_SHORT);
+    if (!in.kernel_trace_on) return inconclusive(StallReason::KERNEL_TRACE_OFF);
+    if (!caught_up) return inconclusive(StallReason::EVENTS_LATE);
+
+    // Did every core's heartbeat stop?
+    if (in.heartbeat_on) {
+        // At least 75% of the cores, and never none.
+        if (judged == 0 || judged * 4 < cores.size() * 3) return inconclusive(StallReason::TOO_FEW_CORES);
+        if (stopped == 0) return conclude(StallVerdict::CORES_ACTIVE);
+        if (stopped < judged) return conclude(StallVerdict::SOME_CORES_SILENT);
+    }
+
+    // Was anything still running?
+    if (!is_stopped(event_silence)) return conclude(StallVerdict::INTERRUPTS_RUNNING);
+    if (result.samples_working) return conclude(StallVerdict::ALL_CORES_SILENT);
+
+    // Without samples, silence is weaker evidence.
+    if (driver_call_covers(events, event_silence, in.qpc_freq)) return inconclusive(StallReason::LONG_DRIVER_CALL);
+    if (baseline_silence * 2 > gap) return inconclusive(StallReason::QUIET_BASELINE);
+    return conclude(StallVerdict::ALL_CORES_SILENT);
 }
 
 }  // namespace stuttometer

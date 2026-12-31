@@ -1,10 +1,14 @@
 #pragma once
 
+#include "stuttometer/event_types.hpp"
+
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
+#include <vector>
 
 namespace stuttometer {
 
@@ -86,5 +90,73 @@ private:
     size_t next_{0};
     size_t size_{0};
 };
+
+// What the cores did during a stall.
+enum class StallVerdict : uint8_t { INCONCLUSIVE, ALL_CORES_SILENT, INTERRUPTS_RUNNING, SOME_CORES_SILENT, CORES_ACTIVE };
+
+// Why a verdict is INCONCLUSIVE.
+enum class StallReason : uint8_t {
+    NONE,
+    EVENTS_LOST,
+    WINDOW_CUT_SHORT,
+    KERNEL_TRACE_OFF,
+    EVENTS_LATE,
+    TOO_FEW_CORES,
+    LONG_DRIVER_CALL,
+    QUIET_BASELINE
+};
+
+std::string_view to_string(StallVerdict v) noexcept;
+std::string_view to_string(StallReason r) noexcept;
+
+// The heartbeat of one core.
+struct CoreBeats {
+    bool pinned{false};
+    std::vector<uint64_t> beats;  // sorted
+};
+
+struct StallInput {
+    SystemStall stall;
+    uint64_t qpc_freq{0};
+    uint64_t window_from_qpc{0};    // start of the captured window
+    uint64_t capture_start_qpc{0};  // when recording began
+    bool heartbeat_on{true};
+    bool kernel_trace_on{true};
+    LossCounts lost;  // around the stall only
+    uint64_t ring_drops{0};
+};
+
+struct CoreStallInfo {
+    bool judged{false};
+    bool stopped{false};
+    uint32_t beats{0};    // inside the stall
+    uint32_t samples{0};  // inside the stall
+    double longest_gap_ms{0.0};
+};
+
+struct BusyProcess {
+    uint32_t pid{0};
+    uint32_t samples{0};
+    double share{0.0};  // 0 to 1, of all samples in the stall
+};
+
+struct SystemStallAnalysis {
+    SystemStall stall;
+    double gap_ms{0.0};
+    StallVerdict verdict{StallVerdict::INCONCLUSIVE};
+    StallReason reason{StallReason::NONE};
+    bool heartbeat_on{true};
+    bool samples_working{false};
+    double beat_silence_ms{0.0};   // longest time in the stall with no beat from any judged core
+    double event_silence_ms{0.0};  // the same for all records, samples included
+    double baseline_event_silence_ms{0.0};
+    std::vector<CoreStallInfo> cores;
+    std::vector<BusyProcess> busiest;  // at most 2, only for INTERRUPTS_RUNNING
+};
+
+// Decides whether every core stopped during a stall. `cores` is indexed like EtwEventRecord::cpu_index;
+// `events` may be in any order. Allocates: not for hot paths.
+SystemStallAnalysis analyze_system_stall(const StallInput& in, const std::vector<CoreBeats>& cores,
+                                         const std::vector<EtwEventRecord>& events);
 
 }  // namespace stuttometer

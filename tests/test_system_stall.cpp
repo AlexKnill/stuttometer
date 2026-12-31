@@ -1,6 +1,9 @@
 #include "test_common.hpp"
 #include "stuttometer/system_stall.hpp"
+#include <algorithm>
+#include <cmath>
 #include <iostream>
+#include <vector>
 
 #ifdef _WIN32
 #include "stuttometer/correlator.hpp"
@@ -221,6 +224,439 @@ static void test_loss_history() {
     STUTTO_ASSERT(full.lost_since(19 * kFreq, {30, 0}).events == 11);
 }
 
+// Verdict tests. A scene is 12 cores beating every 15.6 ms, a DPC every 6 ms and 300 samples a second,
+// from 1 second before a 188 ms stall to 1 second after it.
+namespace {
+
+using stuttometer::CoreBeats;
+using stuttometer::EtwEventRecord;
+using stuttometer::EventCategory;
+using stuttometer::StallReason;
+using stuttometer::StallVerdict;
+using stuttometer::SystemStallAnalysis;
+
+constexpr uint64_t kStart = 10 * kFreq;
+constexpr uint64_t kEnd = kStart + 188 * kMs;
+constexpr uint64_t kSecond = kFreq;
+
+struct Scene {
+    stuttometer::StallInput in;
+    std::vector<CoreBeats> cores;
+    std::vector<EtwEventRecord> events;
+};
+
+EtwEventRecord record(EventCategory category, uint64_t qpc, uint32_t pid = 4, uint32_t duration_us = 20,
+                      uint8_t cpu = 0) {
+    EtwEventRecord r{};
+    r.category = static_cast<uint16_t>(category);
+    r.qpc_timestamp = qpc;
+    r.pid = pid;
+    r.duration_us = duration_us;
+    r.cpu_index = cpu;
+    return r;
+}
+
+Scene make_scene() {
+    Scene s;
+    s.in.stall = {kStart, kEnd};
+    s.in.qpc_freq = kFreq;
+    s.in.window_from_qpc = kStart - kSecond;
+    s.in.capture_start_qpc = kSecond;
+
+    s.cores.resize(12);
+    for (uint64_t core = 0; core < 12; ++core) {
+        s.cores[core].pinned = true;
+        for (uint64_t t = kStart - kSecond + 1000 + core * 100; t < kEnd + kSecond; t += 156'000) {
+            s.cores[core].beats.push_back(t);
+        }
+    }
+    for (uint64_t t = kStart - kSecond + 5000; t < kEnd + kSecond; t += 6 * kMs) {
+        s.events.push_back(record(EventCategory::DPC, t));
+    }
+    uint8_t cpu = 0;
+    for (uint64_t t = kStart - kSecond + 7000; t < kEnd + kSecond; t += kFreq / 300) {
+        s.events.push_back(record(EventCategory::PROFILE, t, 4, 0, cpu));
+        cpu = static_cast<uint8_t>((cpu + 1) % 12);
+    }
+    return s;
+}
+
+void stop_beats(CoreBeats& core, uint64_t from, uint64_t to) {
+    std::erase_if(core.beats, [&](uint64_t t) { return t >= from && t <= to; });
+}
+
+void stop_all_beats(Scene& s, uint64_t from = kStart, uint64_t to = kEnd) {
+    for (CoreBeats& core : s.cores) stop_beats(core, from, to);
+}
+
+// Removes DPCs and samples alike.
+void stop_events(Scene& s, uint64_t from = kStart, uint64_t to = kEnd) {
+    std::erase_if(s.events, [&](const EtwEventRecord& r) { return r.qpc_timestamp >= from && r.qpc_timestamp <= to; });
+}
+
+Scene everything_stops() {
+    Scene s = make_scene();
+    stop_all_beats(s);
+    stop_events(s);
+    return s;
+}
+
+void remove_samples(Scene& s) {
+    std::erase_if(s.events, [](const EtwEventRecord& r) {
+        return r.category == static_cast<uint16_t>(EventCategory::PROFILE);
+    });
+}
+
+// `count` samples from one program, spread over the stall.
+void add_stall_samples(Scene& s, uint32_t pid, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        s.events.push_back(record(EventCategory::PROFILE, kStart + 1000 + i * (186 * kMs / count), pid, 0));
+    }
+}
+
+SystemStallAnalysis analyze(const Scene& s) {
+    return stuttometer::analyze_system_stall(s.in, s.cores, s.events);
+}
+
+bool is(const Scene& s, StallVerdict verdict, StallReason reason = StallReason::NONE) {
+    const SystemStallAnalysis a = analyze(s);
+    return a.verdict == verdict && a.reason == reason;
+}
+
+bool inconclusive(const Scene& s, StallReason reason) {
+    return is(s, StallVerdict::INCONCLUSIVE, reason);
+}
+
+bool close_to(double a, double b) {
+    return std::abs(a - b) < 0.001;
+}
+
+}  // namespace
+
+static void test_verdict_everything_stops() {
+    std::cout << "[TEST] Verdict when everything stops...\n";
+    const SystemStallAnalysis a = analyze(everything_stops());
+    STUTTO_ASSERT(a.verdict == StallVerdict::ALL_CORES_SILENT);
+    STUTTO_ASSERT(a.reason == StallReason::NONE);
+    STUTTO_ASSERT(a.stall.start_qpc == kStart && a.stall.end_qpc == kEnd);
+    STUTTO_ASSERT(close_to(a.gap_ms, 188.0));
+    STUTTO_ASSERT(a.heartbeat_on);
+    STUTTO_ASSERT(a.samples_working);
+    STUTTO_ASSERT(close_to(a.beat_silence_ms, 188.0));
+    STUTTO_ASSERT(close_to(a.event_silence_ms, 188.0));
+    STUTTO_ASSERT(a.baseline_event_silence_ms > 1.0 && a.baseline_event_silence_ms < 7.0);
+    STUTTO_ASSERT(a.cores.size() == 12);
+    for (const auto& core : a.cores) {
+        STUTTO_ASSERT(core.judged && core.stopped);
+        STUTTO_ASSERT(core.beats == 0 && core.samples == 0);
+        STUTTO_ASSERT(close_to(core.longest_gap_ms, 188.0));
+    }
+    STUTTO_ASSERT(a.busiest.empty());
+
+    // The baseline has a 450 ms silence, as with the screen off.
+    Scene s = everything_stops();
+    stop_events(s, kStart - 600 * kMs, kStart - 150 * kMs);
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+    STUTTO_ASSERT(analyze(s).baseline_event_silence_ms > 450.0);
+
+    // One long DPC does not matter while samples work.
+    s = everything_stops();
+    s.events.push_back(record(EventCategory::DPC, kEnd + kMs, 0, 190'000));
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+
+    // Everything stops 15 ms after the stall starts.
+    s = make_scene();
+    stop_all_beats(s, kStart + 15 * kMs);
+    stop_events(s, kStart + 15 * kMs);
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+
+    // One late sample in the last millisecond.
+    s = everything_stops();
+    s.events.push_back(record(EventCategory::PROFILE, kEnd - 5000, 100, 0));
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+    STUTTO_ASSERT(analyze(s).busiest.empty());
+}
+
+static void test_verdict_something_keeps_running() {
+    std::cout << "[TEST] Verdict when something keeps running...\n";
+    // Every core sends a sample each 1 ms.
+    Scene s = everything_stops();
+    for (uint8_t cpu = 0; cpu < 12; ++cpu) {
+        for (uint64_t ms = 0; ms < 188; ++ms) {
+            s.events.push_back(record(EventCategory::PROFILE, kStart + 2000 + ms * kMs, 100, 0, cpu));
+        }
+    }
+    STUTTO_ASSERT(is(s, StallVerdict::INTERRUPTS_RUNNING));
+    STUTTO_ASSERT(analyze(s).cores[7].samples == 188);
+
+    // Only one core sends them.
+    s = everything_stops();
+    for (uint64_t ms = 0; ms < 188; ++ms) {
+        s.events.push_back(record(EventCategory::PROFILE, kStart + 2000 + ms * kMs, 100, 0, 3));
+    }
+    STUTTO_ASSERT(is(s, StallVerdict::INTERRUPTS_RUNNING));
+    STUTTO_ASSERT(analyze(s).cores[3].samples == 188);
+    STUTTO_ASSERT(analyze(s).cores[4].samples == 0);
+
+    // All beats stop, events continue.
+    s = make_scene();
+    stop_all_beats(s);
+    STUTTO_ASSERT(is(s, StallVerdict::INTERRUPTS_RUNNING));
+
+    // One core's beats stop.
+    s = make_scene();
+    stop_beats(s.cores[5], kStart, kEnd);
+    const SystemStallAnalysis one = analyze(s);
+    STUTTO_ASSERT(one.verdict == StallVerdict::SOME_CORES_SILENT);
+    for (size_t i = 0; i < 12; ++i) {
+        STUTTO_ASSERT(one.cores[i].judged);
+        STUTTO_ASSERT(one.cores[i].stopped == (i == 5));
+    }
+    STUTTO_ASSERT(one.cores[0].beats == 12);
+    STUTTO_ASSERT(one.beat_silence_ms < 16.0);
+
+    STUTTO_ASSERT(is(make_scene(), StallVerdict::CORES_ACTIVE));
+}
+
+static void test_verdict_without_samples() {
+    std::cout << "[TEST] Verdict without samples...\n";
+    Scene s = everything_stops();
+    remove_samples(s);
+    s.events.push_back(record(EventCategory::DPC, kEnd + kMs, 0, 190'000));
+    STUTTO_ASSERT(inconclusive(s, StallReason::LONG_DRIVER_CALL));
+    STUTTO_ASSERT(!analyze(s).samples_working);
+    s.events.back().category = static_cast<uint16_t>(EventCategory::ISR);
+    STUTTO_ASSERT(inconclusive(s, StallReason::LONG_DRIVER_CALL));
+    // Only driver calls count.
+    s.events.back().category = static_cast<uint16_t>(EventCategory::DISK);
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+
+    // The call must cover the silence from its first tick.
+    s.events.back() = record(EventCategory::DPC, kEnd + kMs, 0, 189'000);  // begins at the start
+    STUTTO_ASSERT(inconclusive(s, StallReason::LONG_DRIVER_CALL));
+    s.events.back().duration_us = 188'999;
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+
+    s = everything_stops();
+    remove_samples(s);
+    stop_events(s, kStart - 500 * kMs, kStart - 400 * kMs);
+    STUTTO_ASSERT(inconclusive(s, StallReason::QUIET_BASELINE));
+}
+
+static void test_verdict_quiet_baseline_limit() {
+    std::cout << "[TEST] A baseline silence of half the gap is not yet quiet...\n";
+    Scene s = everything_stops();
+    remove_samples(s);
+    stop_events(s, 0, kStart);
+    // Marks every 94 ms from the start of the baseline; the last stretch is 60 ms.
+    for (uint64_t i = 1; i <= 10; ++i) {
+        s.events.push_back(record(EventCategory::DPC, kStart - kSecond + i * 94 * kMs));
+    }
+    STUTTO_ASSERT(close_to(analyze(s).baseline_event_silence_ms, 94.0));
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+    s.events.back().qpc_timestamp += 1;  // the stretch before it is now one tick over half
+    STUTTO_ASSERT(inconclusive(s, StallReason::QUIET_BASELINE));
+}
+
+static void test_verdict_missing_evidence() {
+    std::cout << "[TEST] Verdict with missing evidence...\n";
+    Scene s = everything_stops();
+    stop_events(s, kEnd + 1, UINT64_MAX);
+    STUTTO_ASSERT(inconclusive(s, StallReason::EVENTS_LATE));
+    // A record of another kind after the stall is no proof that the trace caught up.
+    s.events.push_back(record(EventCategory::DISK, kEnd + kMs));
+    STUTTO_ASSERT(inconclusive(s, StallReason::EVENTS_LATE));
+    s.events.back().category = static_cast<uint16_t>(EventCategory::ISR);
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+    s.events.back().category = static_cast<uint16_t>(EventCategory::PROFILE);
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+
+    s = everything_stops();
+    s.in.lost.events = 1;
+    STUTTO_ASSERT(inconclusive(s, StallReason::EVENTS_LOST));
+    // The measurements are still there.
+    const SystemStallAnalysis a = analyze(s);
+    STUTTO_ASSERT(close_to(a.gap_ms, 188.0) && close_to(a.event_silence_ms, 188.0) && close_to(a.beat_silence_ms, 188.0));
+    STUTTO_ASSERT(a.samples_working);
+    STUTTO_ASSERT(a.cores.size() == 12 && a.cores[0].judged && a.cores[0].stopped);
+
+    s = everything_stops();
+    s.in.lost.buffers = 1;
+    STUTTO_ASSERT(inconclusive(s, StallReason::EVENTS_LOST));
+    s = everything_stops();
+    s.in.ring_drops = 1;
+    STUTTO_ASSERT(inconclusive(s, StallReason::EVENTS_LOST));
+
+    s = everything_stops();
+    s.in.capture_start_qpc = kStart - 500 * kMs;
+    STUTTO_ASSERT(inconclusive(s, StallReason::WINDOW_CUT_SHORT));
+    s.in.capture_start_qpc = kStart - 900 * kMs;
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+    s.in.capture_start_qpc += 1;
+    STUTTO_ASSERT(inconclusive(s, StallReason::WINDOW_CUT_SHORT));
+    s = everything_stops();
+    s.in.window_from_qpc = kStart - 900 * kMs + 1;
+    STUTTO_ASSERT(inconclusive(s, StallReason::WINDOW_CUT_SHORT));
+
+    s = everything_stops();
+    s.in.kernel_trace_on = false;
+    STUTTO_ASSERT(inconclusive(s, StallReason::KERNEL_TRACE_OFF));
+    s.events.clear();
+    STUTTO_ASSERT(inconclusive(s, StallReason::KERNEL_TRACE_OFF));
+}
+
+static void test_verdict_judged_cores() {
+    std::cout << "[TEST] Which cores are judged...\n";
+    Scene s = everything_stops();
+    for (size_t i = 0; i < 3; ++i) s.cores[i].pinned = false;
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));  // 9 of 12 is 75%
+    STUTTO_ASSERT(!analyze(s).cores[0].judged && !analyze(s).cores[0].stopped);
+    s.cores[3].pinned = false;
+    STUTTO_ASSERT(inconclusive(s, StallReason::TOO_FEW_CORES));
+
+    // A core needs 32 beats in the second before the stall.
+    s = everything_stops();
+    auto& beats = s.cores[0].beats;
+    beats.clear();
+    for (uint64_t i = 0; i < 32; ++i) beats.push_back(kStart - kSecond + i * 30 * kMs);
+    STUTTO_ASSERT(analyze(s).cores[0].judged);
+    beats.erase(beats.begin());
+    STUTTO_ASSERT(!analyze(s).cores[0].judged);
+
+    s = everything_stops();
+    s.cores.clear();
+    STUTTO_ASSERT(inconclusive(s, StallReason::TOO_FEW_CORES));
+    s.cores.resize(12);
+    STUTTO_ASSERT(inconclusive(s, StallReason::TOO_FEW_CORES));
+}
+
+static void test_verdict_heartbeat_off() {
+    std::cout << "[TEST] Verdict with the heartbeat off...\n";
+    Scene s = make_scene();
+    s.in.heartbeat_on = false;
+    s.cores.clear();
+    STUTTO_ASSERT(is(s, StallVerdict::INTERRUPTS_RUNNING));
+    stop_events(s);
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+    const SystemStallAnalysis a = analyze(s);
+    STUTTO_ASSERT(!a.heartbeat_on);
+    STUTTO_ASSERT(a.beat_silence_ms == 0.0);
+    STUTTO_ASSERT(a.cores.empty());
+    remove_samples(s);
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+}
+
+static void test_verdict_silence_limit() {
+    std::cout << "[TEST] Stopped means silent for the gap minus 20 ms...\n";
+    Scene s = everything_stops();
+    s.events.push_back(record(EventCategory::DISK, kStart + 20 * kMs));
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+    s.events.back().qpc_timestamp += 1;
+    STUTTO_ASSERT(is(s, StallVerdict::INTERRUPTS_RUNNING));
+
+    s = everything_stops();
+    s.cores[0].beats.push_back(kStart + 20 * kMs);
+    std::sort(s.cores[0].beats.begin(), s.cores[0].beats.end());
+    STUTTO_ASSERT(analyze(s).cores[0].stopped);
+    s = everything_stops();
+    s.cores[0].beats.push_back(kStart + 20 * kMs + 1);
+    std::sort(s.cores[0].beats.begin(), s.cores[0].beats.end());
+    STUTTO_ASSERT(!analyze(s).cores[0].stopped);
+    STUTTO_ASSERT(is(s, StallVerdict::SOME_CORES_SILENT));
+
+    // Samples are working from 20 in the baseline second.
+    s = everything_stops();
+    remove_samples(s);
+    for (uint64_t i = 0; i < 19; ++i) {
+        s.events.push_back(record(EventCategory::PROFILE, kStart - kSecond + i * 50 * kMs, 4, 0));
+    }
+    STUTTO_ASSERT(!analyze(s).samples_working);
+    s.events.push_back(record(EventCategory::PROFILE, kStart - kMs, 4, 0));
+    STUTTO_ASSERT(analyze(s).samples_working);
+}
+
+static void test_verdict_unsorted_and_early() {
+    std::cout << "[TEST] Event order and timestamps near zero...\n";
+    Scene s = everything_stops();
+    std::reverse(s.events.begin(), s.events.end());
+    const SystemStallAnalysis a = analyze(s);
+    STUTTO_ASSERT(a.verdict == StallVerdict::ALL_CORES_SILENT);
+    STUTTO_ASSERT(close_to(a.event_silence_ms, 188.0));
+    STUTTO_ASSERT(a.baseline_event_silence_ms < 7.0);
+
+    // A call longer than the clock has run.
+    s = everything_stops();
+    remove_samples(s);
+    s.events.push_back(record(EventCategory::DPC, kEnd + kMs, 0, UINT32_MAX));
+    STUTTO_ASSERT(inconclusive(s, StallReason::LONG_DRIVER_CALL));
+
+    // A stall half a second into the clock, with half a second recorded.
+    Scene early;
+    early.in.stall = {500 * kMs, 688 * kMs};
+    early.in.qpc_freq = kFreq;
+    early.in.heartbeat_on = false;
+    early.events.push_back(record(EventCategory::DPC, 700 * kMs));
+    STUTTO_ASSERT(inconclusive(early, StallReason::WINDOW_CUT_SHORT));
+    STUTTO_ASSERT(close_to(analyze(early).baseline_event_silence_ms, 500.0));
+
+    // Input that is no stall at all never gives a claim.
+    s = everything_stops();
+    s.in.qpc_freq = 0;
+    STUTTO_ASSERT(is(s, StallVerdict::INCONCLUSIVE));
+    s = everything_stops();
+    s.in.stall.end_qpc = kStart - 1;
+    STUTTO_ASSERT(is(s, StallVerdict::INCONCLUSIVE));
+}
+
+static void test_verdict_busiest() {
+    std::cout << "[TEST] Busiest programs...\n";
+    Scene s = everything_stops();
+    add_stall_samples(s, 100, 60);
+    add_stall_samples(s, 200, 25);
+    add_stall_samples(s, 300, 12);
+    add_stall_samples(s, 0, 3);
+    SystemStallAnalysis a = analyze(s);
+    STUTTO_ASSERT(a.verdict == StallVerdict::INTERRUPTS_RUNNING);
+    STUTTO_ASSERT(a.busiest.size() == 2);
+    STUTTO_ASSERT(a.busiest[0].pid == 100 && a.busiest[0].samples == 60 && close_to(a.busiest[0].share, 0.60));
+    STUTTO_ASSERT(a.busiest[1].pid == 200 && a.busiest[1].samples == 25 && close_to(a.busiest[1].share, 0.25));
+
+    s = everything_stops();
+    add_stall_samples(s, 100, 9);
+    add_stall_samples(s, 0, 91);
+    a = analyze(s);
+    STUTTO_ASSERT(a.verdict == StallVerdict::INTERRUPTS_RUNNING);
+    STUTTO_ASSERT(a.busiest.empty());
+
+    // 10% is enough, the lower pid wins a tie, and the unknown pid is never listed.
+    s = everything_stops();
+    add_stall_samples(s, 300, 10);
+    add_stall_samples(s, 200, 10);
+    add_stall_samples(s, 0xFFFFFFFF, 80);
+    a = analyze(s);
+    STUTTO_ASSERT(a.busiest.size() == 2);
+    STUTTO_ASSERT(a.busiest[0].pid == 200 && close_to(a.busiest[0].share, 0.10));
+    STUTTO_ASSERT(a.busiest[1].pid == 300);
+}
+
+static void test_verdict_names() {
+    std::cout << "[TEST] Verdict and reason names...\n";
+    using stuttometer::to_string;
+    STUTTO_ASSERT(to_string(StallVerdict::INCONCLUSIVE) == "inconclusive");
+    STUTTO_ASSERT(to_string(StallVerdict::ALL_CORES_SILENT) == "all_cores_silent");
+    STUTTO_ASSERT(to_string(StallVerdict::INTERRUPTS_RUNNING) == "interrupts_running");
+    STUTTO_ASSERT(to_string(StallVerdict::SOME_CORES_SILENT) == "some_cores_silent");
+    STUTTO_ASSERT(to_string(StallVerdict::CORES_ACTIVE) == "cores_active");
+    STUTTO_ASSERT(to_string(StallReason::NONE) == "none");
+    STUTTO_ASSERT(to_string(StallReason::EVENTS_LOST) == "events_lost");
+    STUTTO_ASSERT(to_string(StallReason::WINDOW_CUT_SHORT) == "window_cut_short");
+    STUTTO_ASSERT(to_string(StallReason::KERNEL_TRACE_OFF) == "kernel_trace_off");
+    STUTTO_ASSERT(to_string(StallReason::EVENTS_LATE) == "events_late");
+    STUTTO_ASSERT(to_string(StallReason::TOO_FEW_CORES) == "too_few_cores");
+    STUTTO_ASSERT(to_string(StallReason::LONG_DRIVER_CALL) == "long_driver_call");
+    STUTTO_ASSERT(to_string(StallReason::QUIET_BASELINE) == "quiet_baseline");
+}
+
 int main() {
     test_stall_gap_limits();
     test_stall_first_wake();
@@ -229,6 +665,17 @@ int main() {
     test_stall_suspend_between_wakes();
     test_stall_queue();
     test_loss_history();
+    test_verdict_everything_stops();
+    test_verdict_something_keeps_running();
+    test_verdict_without_samples();
+    test_verdict_quiet_baseline_limit();
+    test_verdict_missing_evidence();
+    test_verdict_judged_cores();
+    test_verdict_heartbeat_off();
+    test_verdict_silence_limit();
+    test_verdict_unsorted_and_early();
+    test_verdict_busiest();
+    test_verdict_names();
 #ifdef _WIN32
     test_system_stall_labels_and_severity();
     test_system_stall_not_counted_as_stutter();
