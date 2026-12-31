@@ -31,10 +31,6 @@ bool read_u32_bounded(const nlohmann::json& j, const char* key, uint32_t& out,
     return true;
 }
 
-bool is_valid_ui_language(std::string_view lang) noexcept {
-    return lang == "auto" || lang == "en" || lang == "ru" || lang == "zh-CN";
-}
-
 void promote_divergent_pacing_profile(
     GuiConfig& cfg,
     bool has_pacing_profile,
@@ -161,7 +157,6 @@ nlohmann::json serialize_gui_settings_to_json(
     j["last_target_process"] = last_target_process;
     j["browsed_target_process_name"] = browsed_target_process_name;
     j["ui_scale"] = config.ui_scale;
-    j["ui_language"] = is_valid_ui_language(config.ui_language) ? config.ui_language : std::string("auto");
     j["prewarm_etw_sessions"] = config.prewarm_etw_sessions;
 
     return j;
@@ -398,13 +393,6 @@ void deserialize_gui_settings_from_json(
             else out_config.ui_scale = 1.0;
         } else {
             out_config.ui_scale = 1.0;
-        }
-
-        if (j.contains("ui_language") && j["ui_language"].is_string()) {
-            std::string lang = j["ui_language"].get<std::string>();
-            out_config.ui_language = is_valid_ui_language(lang) ? std::move(lang) : std::string("auto");
-        } else {
-            out_config.ui_language = "auto";
         }
 
         if (j.contains("prewarm_etw_sessions") && j["prewarm_etw_sessions"].is_boolean()) {

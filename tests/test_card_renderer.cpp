@@ -1670,15 +1670,12 @@ static void test_card_renderer_degraded_kernel_banner() {
     std::cout << "  -> CardRenderer Row 3 degraded kernel ETW warning PASSED.\n";
 }
 
-void test_card_renderer_i18n_smoke() {
+void test_card_renderer_png_smoke() {
     auto report = create_dummy_report();
     CardRenderOptions opts;
     opts.base_width = 1200;
     opts.base_height = 675;
     opts.dpi_scale = 1.0;
-
-    // Static default must still be EN
-    STUTTO_ASSERT(stuttometer::gui::i18n::active_language() == stuttometer::gui::i18n::UiLanguage::EN);
 
     auto verify_png_bytes = [](const std::vector<uint8_t>& bytes) {
         STUTTO_ASSERT(bytes.size() > 64);
@@ -1699,32 +1696,10 @@ void test_card_renderer_i18n_smoke() {
         pStream->Release();
     };
 
-    const auto en_bytes = CardRenderer::render_card_to_png_bytes(report, opts);
-    verify_png_bytes(en_bytes);
+    const auto card_bytes = CardRenderer::render_card_to_png_bytes(report, opts);
+    verify_png_bytes(card_bytes);
 
-    std::vector<uint8_t> ru_bytes;
-    {
-        stuttometer::gui::i18n::ScopedLanguageOverride guard_ru(stuttometer::gui::i18n::UiLanguage::RU);
-        STUTTO_ASSERT(stuttometer::gui::i18n::active_language() == stuttometer::gui::i18n::UiLanguage::RU);
-        ru_bytes = CardRenderer::render_card_to_png_bytes(report, opts);
-        verify_png_bytes(ru_bytes);
-    }
-
-    std::vector<uint8_t> zh_bytes;
-    {
-        stuttometer::gui::i18n::ScopedLanguageOverride guard_zh(stuttometer::gui::i18n::UiLanguage::ZH_CN);
-        STUTTO_ASSERT(stuttometer::gui::i18n::active_language() == stuttometer::gui::i18n::UiLanguage::ZH_CN);
-        zh_bytes = CardRenderer::render_card_to_png_bytes(report, opts);
-        verify_png_bytes(zh_bytes);
-    }
-
-    // Localized card labels must produce distinct rendered PNGs across EN / RU / ZH_CN
-    STUTTO_ASSERT(en_bytes != ru_bytes);
-    STUTTO_ASSERT(en_bytes != zh_bytes);
-    STUTTO_ASSERT(ru_bytes != zh_bytes);
-
-    STUTTO_ASSERT(stuttometer::gui::i18n::active_language() == stuttometer::gui::i18n::UiLanguage::EN);
-    std::cout << "  -> CardRenderer i18n smoke test (EN / RU / ZH_CN) PASSED.\n";
+    std::cout << "  -> CardRenderer PNG smoke test PASSED.\n";
 }
 
 int main() {
@@ -1748,7 +1723,7 @@ int main() {
         test_card_renderer_redacts_non_sys_summary();
         test_card_renderer_phase8_extreme_inputs();
         test_card_renderer_degraded_kernel_banner();
-        test_card_renderer_i18n_smoke();
+        test_card_renderer_png_smoke();
 
         CardRenderer::shutdown();
 

@@ -152,7 +152,6 @@ Stuttometer includes a standalone native Win32 GUI built on Common Controls v6 w
   ![Stuttometer In-Game OSD Toast](assets/osd_toast_ingame.png)
 - **Process Picker:** Discovers running graphical games and applications via `EnumWindows`.
 - **Global Hotkey (`Ctrl+F11`):** Toggles background trace capture on and off on demand during active gameplay without Alt-Tabbing out of the game.
-- **Runtime Localization (EN / RU / ZH-CN):** Switch interface language live from Settings across English, Russian, and Simplified Chinese with automatic CJK font fallback (`Microsoft YaHei UI`) across the main dashboard, stutter list, inspector, Settings, Session Summary, OSD toast, and exported PNG cards.
 - **Stutter Event List & Diagnostic Inspector:** Chronological list of detected stutters with severity, duration, trigger reason, and top hypothesis; the inspector shows full evidence timeline and engine diagnostics.
 - **Export & Privacy:** One-click JSON session bundle export (`Export JSON`) and clipboard copying. When `--redact` (or **Redact** in Settings) is enabled, file paths and Windows usernames are scrubbed and numeric PIDs/TIDs are deterministically remapped (`1, 2, 3...`) for offline replayability, while driver module names (`nvlddmkm.sys`, etc.), game executable names, and kernel addresses are preserved. Unquoted path redaction operates conservatively: it scans without an arbitrary length bound until a delimiter (`\n`, `\r`, `\t`, `"`, `'`, `` ` ``, `,`, `;`, `]`, `}`, `>`, `<`) or end of string; trailing unquoted prose without an intervening delimiter is conservatively over-redacted into `[PATH_REDACTED]`; and exotic pathnames containing unquoted commas or brackets should be enclosed in quotes.
 
@@ -174,7 +173,7 @@ Click **Session Summary** in the top header to inspect real-time, session-wide f
 
 ### Settings & Configuration
 
-Fine-tune interface language and scale, capture hotkey, pre-warmed ETW sessions, buffer capacity, pre/post capture windows, detection presets, trigger modes (hybrid/dynamic/static) with separate judder detection and loading/transition suppression toggles, audio glitch detection, and per-subsystem anomaly thresholds directly from the UI:
+Fine-tune interface scale, capture hotkey, pre-warmed ETW sessions, buffer capacity, pre/post capture windows, detection presets, trigger modes (hybrid/dynamic/static) with separate judder detection and loading/transition suppression toggles, audio glitch detection, and per-subsystem anomaly thresholds directly from the UI:
 
 ![Stuttometer Settings Dialog](assets/settings_dialog.png)
 

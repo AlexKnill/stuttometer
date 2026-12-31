@@ -140,7 +140,6 @@ void OsdToast::recreate_fonts(UINT dpi) noexcept {
         if (dpi == 0) dpi = 96;
         current_dpi_ = dpi;
         font_scale_ = g_ui_scale;
-        font_lang_ = i18n::active_language();
         const wchar_t* ui_font = i18n::ui_font_family();
 
         if (font_title_) { DeleteObject(font_title_); font_title_ = nullptr; }
@@ -273,7 +272,7 @@ void OsdToast::show(const DiagnosticReport& report, uint32_t duration_ms, OsdPos
         if (report.redacted || report.attribution_redacted) {
             current_data_.culprit = get_redacted_module_name(report.attribution_process, true);
         } else {
-            // Leave empty when unattributed so render() cleanly skips the prefix in all languages (Catch 3).
+            // Leave empty when unattributed so render() cleanly skips the prefix (Catch 3).
             current_data_.culprit = report.attribution_process;
         }
 
@@ -365,7 +364,7 @@ void OsdToast::update_position(OsdPosition position, uint32_t target_pid) noexce
         }
 
         UINT dpi = query_monitor_dpi(hMon, hwnd_);
-        if (dpi != current_dpi_ || font_scale_ != g_ui_scale || font_lang_ != i18n::active_language()) {
+        if (dpi != current_dpi_ || font_scale_ != g_ui_scale) {
             recreate_fonts(dpi);
         }
 

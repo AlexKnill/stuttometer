@@ -1135,32 +1135,28 @@ static void test_phase3_gui_config_hardening_and_v6_fields() {
         STUTTO_ASSERT(cfg.detection_preset == DetectionPreset::CUSTOM);
     }
 
-    // DEC-7: ui_language & prewarm_etw_sessions additive schema-v6 round-trip & defaults
+    // DEC-7: prewarm_etw_sessions additive schema-v6 round-trip & defaults
     {
-        for (const char* lang : {"auto", "en", "ru", "zh-CN"}) {
+        {
             GuiConfig cfg;
-            cfg.ui_language = lang;
             cfg.prewarm_etw_sessions = false;
             auto j = serialize_gui_settings_to_json(cfg, vk, mods, snd, adv, "", "");
             STUTTO_ASSERT(j["settings_version"] == CURRENT_SETTINGS_VERSION);
-            STUTTO_ASSERT(j["ui_language"] == lang);
             STUTTO_ASSERT(j["prewarm_etw_sessions"] == false);
 
             GuiConfig out;
             deserialize_gui_settings_from_json(j, out, vk, mods, snd, adv, proc, browsed);
-            STUTTO_ASSERT(out.ui_language == lang);
             STUTTO_ASSERT(out.prewarm_etw_sessions == false);
         }
 
-        // Invalid ui_language falls back to "auto"; absent prewarm_etw_sessions defaults to true
+        // A leftover ui_language key from older versions is ignored; absent prewarm_etw_sessions defaults to true
         nlohmann::json j_invalid = {
             {"settings_version", CURRENT_SETTINGS_VERSION},
-            {"ui_language", "klingon"}
+            {"ui_language", "zh-CN"}
         };
         GuiConfig out_inv;
         out_inv.prewarm_etw_sessions = false;
         deserialize_gui_settings_from_json(j_invalid, out_inv, vk, mods, snd, adv, proc, browsed);
-        STUTTO_ASSERT(out_inv.ui_language == "auto");
         STUTTO_ASSERT(out_inv.prewarm_etw_sessions == true);
     }
 

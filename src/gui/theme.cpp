@@ -8,7 +8,6 @@ namespace stuttometer::gui {
 UINT   g_current_dpi   = 96;
 double g_ui_scale      = 1.0;
 static double g_font_ui_scale = 1.0;
-static i18n::UiLanguage g_font_ui_lang = i18n::UiLanguage::EN;
 
 HFONT g_font_ui = nullptr;
 HFONT g_font_ui_bold = nullptr;
@@ -103,17 +102,14 @@ double apply_effective_ui_scale(double desired_scale, UINT dpi, const RECT& work
 
 void create_theme_fonts(UINT dpi) {
     if (dpi == 0) dpi = 96;
-    const i18n::UiLanguage active_lang = i18n::active_language();
-    if (g_current_dpi == dpi && g_font_ui_scale == g_ui_scale && g_font_ui_lang == active_lang && g_font_ui != nullptr) {
+    if (g_current_dpi == dpi && g_font_ui_scale == g_ui_scale && g_font_ui != nullptr) {
         return;
     }
     g_current_dpi = dpi;
     g_font_ui_scale = g_ui_scale;
-    g_font_ui_lang = active_lang;
     const wchar_t* ui_font = i18n::ui_font_family();
-    const bool is_cjk = (active_lang == i18n::UiLanguage::ZH_CN);
-    int scale_ui    = scale_px(is_cjk ? 16 : 14, dpi);
-    int scale_ui_sm = scale_px(is_cjk ? 14 : 12, dpi);
+    int scale_ui    = scale_px(14, dpi);
+    int scale_ui_sm = scale_px(12, dpi);
     int scale_mono  = scale_px(13, dpi);
 
     HFONT old_ui = g_font_ui;

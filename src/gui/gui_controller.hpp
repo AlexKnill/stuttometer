@@ -36,7 +36,6 @@ constexpr UINT WM_STUTTO_LOG                 = WM_USER + 105; // LPARAM: std::st
 constexpr UINT WM_STUTTO_TARGET_ATTACHED     = WM_USER + 106; // WPARAM: uint32_t pid
 constexpr UINT WM_STUTTO_TARGET_DETACHED     = WM_USER + 107; // WPARAM: uint32_t pid
 constexpr UINT WM_STUTTO_PREWARM_STATUS      = WM_USER + 108; // Scalar notification: pre-warm state changed
-constexpr UINT WM_STUTTO_LANGUAGE_CHANGED    = WM_USER + 109; // Active UI language changed; refresh live surfaces
 
 enum class GuiSessionState : uint32_t {
     IDLE = 0,

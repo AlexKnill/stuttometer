@@ -112,9 +112,6 @@ struct GuiConfig {
     // Global UI Scale Factor (1.0 = Small, 1.25 = Medium, 1.5 = Large)
     double ui_scale{1.0};
 
-    // UI Language ("auto", "en", "ru", "zh-CN") - additive schema v6 field
-    std::string ui_language{"auto"};
-
     // Pre-warm idle ETW sessions on GUI launch (additive schema v6 field)
     bool prewarm_etw_sessions{true};
 

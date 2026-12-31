@@ -2138,109 +2138,6 @@ LRESULT CALLBACK MainWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPar
             return 0;
         }
 
-        case WM_STUTTO_LANGUAGE_CHANGED: {
-            UINT main_dpi = GetDpiForWindow(hwnd);
-            if (main_dpi == 0) main_dpi = 96;
-            create_theme_fonts(main_dpi);
-            apply_fonts_to_main_controls();
-
-            if (g_h_lbl_target) SetWindowTextW(g_h_lbl_target, i18n::tr(i18n::StrId::LblTargetProcess).data());
-            if (g_h_lbl_sev_filter) SetWindowTextW(g_h_lbl_sev_filter, i18n::tr(i18n::StrId::LblSeverityFilter).data());
-            if (g_h_btn_settings) SetWindowTextW(g_h_btn_settings, i18n::tr(i18n::StrId::BtnSettings).data());
-            if (g_h_btn_session_summary) SetWindowTextW(g_h_btn_session_summary, i18n::tr(i18n::StrId::BtnBenchmark).data());
-            if (g_h_btn_browse_target) SetWindowTextW(g_h_btn_browse_target, i18n::tr(i18n::StrId::Browse).data());
-            if (g_h_btn_start) SetWindowTextW(g_h_btn_start, i18n::tr(i18n::StrId::BtnStart).data());
-            if (g_h_btn_stop) SetWindowTextW(g_h_btn_stop, i18n::tr(i18n::StrId::BtnStop).data());
-            if (g_h_btn_clear) SetWindowTextW(g_h_btn_clear, i18n::tr(i18n::StrId::BtnClear).data());
-            if (g_h_btn_export) { KillTimer(hwnd, reinterpret_cast<UINT_PTR>(g_h_btn_export)); SetWindowTextW(g_h_btn_export, i18n::tr(i18n::StrId::BtnExportJson).data()); }
-            if (g_h_btn_copy) { KillTimer(hwnd, reinterpret_cast<UINT_PTR>(g_h_btn_copy)); SetWindowTextW(g_h_btn_copy, i18n::tr(i18n::StrId::BtnCopyJson).data()); }
-            if (g_h_btn_copy_card) { KillTimer(hwnd, reinterpret_cast<UINT_PTR>(g_h_btn_copy_card)); SetWindowTextW(g_h_btn_copy_card, i18n::tr(i18n::StrId::BtnCopyCard).data()); }
-            if (g_h_btn_export_card) { KillTimer(hwnd, reinterpret_cast<UINT_PTR>(g_h_btn_export_card)); SetWindowTextW(g_h_btn_export_card, i18n::tr(i18n::StrId::BtnExportCard).data()); }
-
-            if (g_h_combo_sev_filter) {
-                const int cur_sev = static_cast<int>(SendMessageW(g_h_combo_sev_filter, CB_GETCURSEL, 0, 0));
-                SendMessageW(g_h_combo_sev_filter, CB_RESETCONTENT, 0, 0);
-                SendMessageW(g_h_combo_sev_filter, CB_ADDSTRING, 0, (LPARAM)i18n::tr(i18n::StrId::FilterAll).data());
-                SendMessageW(g_h_combo_sev_filter, CB_ADDSTRING, 0, (LPARAM)i18n::tr(i18n::StrId::FilterWarningDanger).data());
-                SendMessageW(g_h_combo_sev_filter, CB_ADDSTRING, 0, (LPARAM)i18n::tr(i18n::StrId::FilterDangerOnly).data());
-                SendMessageW(g_h_combo_sev_filter, CB_SETCURSEL, (cur_sev >= 0 && cur_sev <= 2) ? cur_sev : 1, 0);
-            }
-
-            if (g_h_combo_process) {
-                const int cur_proc = static_cast<int>(SendMessageW(g_h_combo_process, CB_GETCURSEL, 0, 0));
-                if (SendMessageW(g_h_combo_process, CB_GETCOUNT, 0, 0) > 0) {
-                    const LPARAM item0_data = SendMessageW(g_h_combo_process, CB_GETITEMDATA, 0, 0);
-                    SendMessageW(g_h_combo_process, CB_DELETESTRING, 0, 0);
-                    const int idx = static_cast<int>(SendMessageW(
-                        g_h_combo_process, CB_INSERTSTRING, 0,
-                        (LPARAM)i18n::tr(i18n::StrId::ProcessAllSystemWide).data()));
-                    if (idx >= 0) {
-                        SendMessageW(g_h_combo_process, CB_SETITEMDATA, idx, item0_data);
-                    }
-                    if (cur_proc == 0) {
-                        SendMessageW(g_h_combo_process, CB_SETCURSEL, 0, 0);
-                    }
-                }
-            }
-
-            if (g_h_list_stutters) {
-                const std::wstring_view col_titles[] = {
-                    L"#",
-                    i18n::tr(i18n::StrId::ColTime),
-                    i18n::tr(i18n::StrId::ColProcess),
-                    i18n::tr(i18n::StrId::ColReason),
-                    i18n::tr(i18n::StrId::ColDuration),
-                    i18n::tr(i18n::StrId::ColHypothesis),
-                    i18n::tr(i18n::StrId::ColConfidence)
-                };
-                for (int ci = 0; ci < 7; ++ci) {
-                    std::wstring title(col_titles[ci]);
-                    LVCOLUMNW col{};
-                    col.mask = LVCF_TEXT;
-                    col.pszText = title.data();
-                    ListView_SetColumn(g_h_list_stutters, ci, &col);
-                }
-                const int item_count = ListView_GetItemCount(g_h_list_stutters);
-                for (int i = 0; i < item_count; ++i) {
-                    LVITEMW lvi{};
-                    lvi.mask = LVIF_PARAM;
-                    lvi.iItem = i;
-                    if (!ListView_GetItem(g_h_list_stutters, &lvi)) continue;
-                    const uint32_t id = static_cast<uint32_t>(lvi.lParam);
-                    for (const auto& rec : g_stutters) {
-                        if (rec.id == id) {
-                            const bool effective_redact = g_settings_config.redact || (rec.report && rec.report->redacted);
-                            std::wstring w_proc = effective_redact ? L"[REDACTED]" : localized_process_name(rec);
-                            std::wstring w_trig = localized_trigger_label(rec);
-                            std::wstring w_dur;
-                            if (rec.report && rec.report->trigger.source == TriggerSource::AUDIO_GLITCH) {
-                                w_dur = i18n::tr_fmt(i18n::StrId::GlitchCountFmt, {std::to_wstring(rec.report->trigger.glitch_count)});
-                            } else {
-                                std::wostringstream oss_dur;
-                                oss_dur << std::fixed << std::setprecision(1) << rec.duration_ms << L" ms";
-                                w_dur = oss_dur.str();
-                            }
-                            std::wstring w_diag = localized_hypothesis_label(rec.top_hypothesis);
-                            ListView_SetItemText(g_h_list_stutters, i, 2, w_proc.data());
-                            ListView_SetItemText(g_h_list_stutters, i, 3, w_trig.data());
-                            ListView_SetItemText(g_h_list_stutters, i, 4, w_dur.data());
-                            ListView_SetItemText(g_h_list_stutters, i, 5, w_diag.data());
-                            break;
-                        }
-                    }
-                }
-            }
-
-            update_metrics_text();
-            update_severity_filter_tooltip();
-            sync_degraded_banner_from_controller(g_current_session_state);
-            refresh_status_text_for_state(g_current_session_state);
-            update_inspector(g_selected_stutter_index);
-            relayout_main_window();
-            RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
-            return 0;
-        }
-
         case WM_STUTTO_PREWARM_STATUS: {
             const bool prev_banner = g_degraded_banner_active;
             sync_degraded_banner_from_controller(g_current_session_state);
@@ -2428,7 +2325,7 @@ LRESULT CALLBACK MainWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPar
             }
 
             MSG msg;
-            while (PeekMessageW(&msg, hwnd, WM_STUTTO_STATE_CHANGE, WM_STUTTO_LANGUAGE_CHANGED, PM_REMOVE)) {
+            while (PeekMessageW(&msg, hwnd, WM_STUTTO_STATE_CHANGE, WM_STUTTO_PREWARM_STATUS, PM_REMOVE)) {
                 if (msg.message == WM_STUTTO_TRIGGER && msg.lParam) {
                     delete reinterpret_cast<TriggerGuiPayload*>(msg.lParam);
                 } else if (msg.message == WM_STUTTO_METRICS && msg.lParam) {
@@ -2508,9 +2405,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
 
     stuttometer::gui::init_process_dark_mode();
 
-    // Load user settings before initial window sizing so persisted ui_scale and ui_language apply on first paint
+    // Load user settings before initial window sizing so persisted ui_scale applies on first paint
     stuttometer::gui::load_user_settings();
-    stuttometer::gui::i18n::apply_config_language(stuttometer::gui::g_settings_config.ui_language);
 
     UINT init_dpi = GetDpiForSystem();
     if (init_dpi == 0) {

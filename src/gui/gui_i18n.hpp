@@ -7,13 +7,6 @@
 
 namespace stuttometer::gui::i18n {
 
-enum class UiLanguage : uint8_t {
-    EN = 0,
-    RU = 1,
-    ZH_CN = 2,
-    COUNT = 3
-};
-
 enum class StrId : uint16_t {
     // General / Common
     AppTitle,
@@ -34,12 +27,6 @@ enum class StrId : uint16_t {
     AutoDetect,
     Enabled,
     Disabled,
-
-    // Language Names (self-names for dropdown)
-    LangAuto,
-    LangEn,
-    LangRu,
-    LangZhCn,
 
     // Main Window - Header & Controls
     BtnStart,
@@ -199,8 +186,6 @@ enum class StrId : uint16_t {
     SettingsTabAlerts,
     SettingsTabCapture,
     SettingsTabAdvanced,
-    SettingsLanguage,
-    SettingsLanguageHint,
     SettingsUiScale,
     SettingsAutoStart,
     SettingsMinimizeToTray,
@@ -574,72 +559,31 @@ enum class StrId : uint16_t {
     COUNT
 };
 
-inline constexpr std::size_t kLangCount = static_cast<std::size_t>(UiLanguage::COUNT);
 inline constexpr std::size_t kStrCount = static_cast<std::size_t>(StrId::COUNT);
 
-// Returns the currently active UI language (defaults statically to EN).
-[[nodiscard]] UiLanguage active_language() noexcept;
-
-// Explicitly sets the active UI language.
-void set_active_language(UiLanguage lang) noexcept;
-
-// Detects the OS UI language via GetUserDefaultUILanguage().
-// Maps Russian -> RU, Simplified Chinese (CHS/SG) -> ZH_CN, all others -> EN.
-[[nodiscard]] UiLanguage detect_system_language() noexcept;
-
-// Resolves a GuiConfig::ui_language string ("auto", "en", "ru", "zh-CN") to UiLanguage.
-[[nodiscard]] UiLanguage resolve_config_language(std::string_view lang_cfg) noexcept;
-
-// Resolves and activates a GuiConfig::ui_language string. Returns the resolved UiLanguage.
-UiLanguage apply_config_language(std::string_view lang_cfg) noexcept;
-
-// Returns the canonical config string ("en", "ru", "zh-CN") for a concrete UiLanguage.
-[[nodiscard]] std::string_view language_config_key(UiLanguage lang) noexcept;
-
-// Returns the primary UI font family for the active language:
-// L"Microsoft YaHei UI" for ZH_CN, L"Segoe UI" for EN and RU.
+// Returns the primary UI font family.
 [[nodiscard]] const wchar_t* ui_font_family() noexcept;
 
-// Zero-allocation string lookup for the active UI language.
-// Falls back to EN if an entry is empty or out of range.
+// Zero-allocation UI string lookup. Returns an empty string if id is out of range.
 [[nodiscard]] std::wstring_view tr(StrId id) noexcept;
 
-// Zero-allocation lookup for an explicit language.
-[[nodiscard]] std::wstring_view tr_lang(UiLanguage lang, StrId id) noexcept;
-
-// Positional formatter replacing {0}, {1}, ... in the translated template.
+// Positional formatter replacing {0}, {1}, ... in the string template.
 [[nodiscard]] std::wstring tr_fmt(StrId id, std::initializer_list<std::wstring_view> args);
 
-// Translates canonical core display strings (falls back to empty string_view if unknown).
+// Maps canonical core display strings (falls back to empty string_view if unknown).
 [[nodiscard]] std::wstring_view tr_display_reason(std::string_view raw) noexcept;
 [[nodiscard]] std::wstring_view tr_display_source(std::string_view raw) noexcept;
 [[nodiscard]] std::wstring_view tr_display_hypothesis(std::string_view raw) noexcept;
 
-// Translates AttributionTag / MetricSeverity labels.
+// Maps AttributionTag / MetricSeverity labels.
 [[nodiscard]] std::wstring_view tr_attribution(std::uint8_t tag_value) noexcept;
 [[nodiscard]] std::wstring_view tr_attribution_title(std::uint8_t tag_value) noexcept;
 [[nodiscard]] std::wstring_view tr_severity(std::uint8_t sev_value) noexcept;
 
-// Formats a Win32 ETW start error code into a localized human-readable message.
+// Formats a Win32 ETW start error code into a human-readable message.
 [[nodiscard]] std::wstring format_etw_error_localized(
     std::uint32_t win32_err,
     bool is_elevated,
     std::string_view anticheat_driver_hint = {});
-
-// RAII helper to temporarily switch the active language (primarily for tests).
-class ScopedLanguageOverride {
-public:
-    explicit ScopedLanguageOverride(UiLanguage lang) noexcept
-        : prev_(active_language()) {
-        set_active_language(lang);
-    }
-    ~ScopedLanguageOverride() noexcept {
-        set_active_language(prev_);
-    }
-    ScopedLanguageOverride(const ScopedLanguageOverride&) = delete;
-    ScopedLanguageOverride& operator=(const ScopedLanguageOverride&) = delete;
-private:
-    UiLanguage prev_;
-};
 
 } // namespace stuttometer::gui::i18n

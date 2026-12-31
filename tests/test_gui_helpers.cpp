@@ -290,102 +290,54 @@ void test_phase4_memory_paint_dc_and_local_timestamps() {
     std::cout << "  -> Phase 4 MemoryPaintDC & UTC-to-local timestamps PASSED.\n";
 }
 
-void test_gui_i18n_table_and_font_switch() {
+void test_gui_string_table() {
     using namespace stuttometer::gui;
     using namespace stuttometer::gui::i18n;
 
-    // 1. Static default must be EN (never auto-detected during static init or first tr()).
-    STUTTO_ASSERT(active_language() == UiLanguage::EN);
+    // 1. Known label and font.
     STUTTO_ASSERT(std::wstring_view(ui_font_family()) == L"Segoe UI");
     STUTTO_ASSERT(tr(StrId::BtnStart) == L"Start");
+    STUTTO_ASSERT(tr(StrId::COUNT).empty());
 
-    // 2. Every StrId must be non-empty across EN/RU/ZH_CN and contain zero U+2014 em dashes.
+    // 2. Every StrId must be non-empty and contain zero U+2014 em dashes.
     for (std::size_t i = 0; i < kStrCount; ++i) {
-        const StrId id = static_cast<StrId>(i);
-        for (std::size_t l = 0; l < kLangCount; ++l) {
-            const UiLanguage lang = static_cast<UiLanguage>(l);
-            const std::wstring_view sv = tr_lang(lang, id);
-            STUTTO_ASSERT(!sv.empty());
-            for (wchar_t ch : sv) {
-                STUTTO_ASSERT(ch != L'\u2014');
-            }
+        const std::wstring_view sv = tr(static_cast<StrId>(i));
+        STUTTO_ASSERT(!sv.empty());
+        for (wchar_t ch : sv) {
+            STUTTO_ASSERT(ch != L'\u2014');
         }
     }
 
-    // 3. Config key resolution (explicit strings + fallback).
-    STUTTO_ASSERT(resolve_config_language("en") == UiLanguage::EN);
-    STUTTO_ASSERT(resolve_config_language("ru") == UiLanguage::RU);
-    STUTTO_ASSERT(resolve_config_language("zh-CN") == UiLanguage::ZH_CN);
-    STUTTO_ASSERT(resolve_config_language("unknown-lang") == UiLanguage::EN);
-    STUTTO_ASSERT(language_config_key(UiLanguage::EN) == "en");
-    STUTTO_ASSERT(language_config_key(UiLanguage::RU) == "ru");
-    STUTTO_ASSERT(language_config_key(UiLanguage::ZH_CN) == "zh-CN");
+    // 3. All 4 AttributionTag ordinals map cleanly without off-by-one shift.
+    STUTTO_ASSERT(tr_attribution(static_cast<std::uint8_t>(stuttometer::AttributionTag::GAME_ENGINE)) == tr(StrId::AttrGameEngine));
+    STUTTO_ASSERT(tr_attribution(static_cast<std::uint8_t>(stuttometer::AttributionTag::DWM_COMPOSITION)) == tr(StrId::AttrDwmComposition));
+    STUTTO_ASSERT(tr_attribution(static_cast<std::uint8_t>(stuttometer::AttributionTag::EXTERNAL_CONTENTION)) == tr(StrId::AttrExternalContention));
+    STUTTO_ASSERT(tr_attribution(static_cast<std::uint8_t>(stuttometer::AttributionTag::UNKNOWN)) == tr(StrId::AttrUnknown));
 
-    // 4. All 4 AttributionTag ordinals map cleanly without off-by-one shift across EN/RU/ZH_CN.
-    {
-        auto verify_attr_mapping = [](UiLanguage lang) {
-            ScopedLanguageOverride guard(lang);
-            STUTTO_ASSERT(tr_attribution(static_cast<std::uint8_t>(stuttometer::AttributionTag::GAME_ENGINE)) == tr_lang(lang, StrId::AttrGameEngine));
-            STUTTO_ASSERT(tr_attribution(static_cast<std::uint8_t>(stuttometer::AttributionTag::DWM_COMPOSITION)) == tr_lang(lang, StrId::AttrDwmComposition));
-            STUTTO_ASSERT(tr_attribution(static_cast<std::uint8_t>(stuttometer::AttributionTag::EXTERNAL_CONTENTION)) == tr_lang(lang, StrId::AttrExternalContention));
-            STUTTO_ASSERT(tr_attribution(static_cast<std::uint8_t>(stuttometer::AttributionTag::UNKNOWN)) == tr_lang(lang, StrId::AttrUnknown));
+    STUTTO_ASSERT(tr_attribution_title(static_cast<std::uint8_t>(stuttometer::AttributionTag::GAME_ENGINE)) == tr(StrId::AttrTitleGameEngine));
+    STUTTO_ASSERT(tr_attribution_title(static_cast<std::uint8_t>(stuttometer::AttributionTag::DWM_COMPOSITION)) == tr(StrId::AttrTitleDwmComposition));
+    STUTTO_ASSERT(tr_attribution_title(static_cast<std::uint8_t>(stuttometer::AttributionTag::EXTERNAL_CONTENTION)) == tr(StrId::AttrTitleExternalContention));
+    STUTTO_ASSERT(tr_attribution_title(static_cast<std::uint8_t>(stuttometer::AttributionTag::UNKNOWN)) == tr(StrId::AttrTitleUnknown));
 
-            STUTTO_ASSERT(tr_attribution_title(static_cast<std::uint8_t>(stuttometer::AttributionTag::GAME_ENGINE)) == tr_lang(lang, StrId::AttrTitleGameEngine));
-            STUTTO_ASSERT(tr_attribution_title(static_cast<std::uint8_t>(stuttometer::AttributionTag::DWM_COMPOSITION)) == tr_lang(lang, StrId::AttrTitleDwmComposition));
-            STUTTO_ASSERT(tr_attribution_title(static_cast<std::uint8_t>(stuttometer::AttributionTag::EXTERNAL_CONTENTION)) == tr_lang(lang, StrId::AttrTitleExternalContention));
-            STUTTO_ASSERT(tr_attribution_title(static_cast<std::uint8_t>(stuttometer::AttributionTag::UNKNOWN)) == tr_lang(lang, StrId::AttrTitleUnknown));
+    STUTTO_ASSERT(std::wstring_view(attribution_display_label(stuttometer::AttributionTag::GAME_ENGINE)) == L"GAME ENGINE");
+    STUTTO_ASSERT(std::wstring_view(attribution_display_label(stuttometer::AttributionTag::DWM_COMPOSITION)) == L"DWM COMPOSITION");
+    STUTTO_ASSERT(std::wstring_view(attribution_display_label(stuttometer::AttributionTag::EXTERNAL_CONTENTION)) == L"EXTERNAL CONTENTION");
+    STUTTO_ASSERT(std::wstring_view(attribution_display_label(stuttometer::AttributionTag::UNKNOWN)) == L"UNKNOWN");
 
-            STUTTO_ASSERT(std::wstring_view(attribution_display_label(stuttometer::AttributionTag::GAME_ENGINE)) == tr_lang(lang, StrId::AttrGameEngine));
-            STUTTO_ASSERT(std::wstring_view(attribution_display_label(stuttometer::AttributionTag::DWM_COMPOSITION)) == tr_lang(lang, StrId::AttrDwmComposition));
-            STUTTO_ASSERT(std::wstring_view(attribution_display_label(stuttometer::AttributionTag::EXTERNAL_CONTENTION)) == tr_lang(lang, StrId::AttrExternalContention));
-            STUTTO_ASSERT(std::wstring_view(attribution_display_label(stuttometer::AttributionTag::UNKNOWN)) == tr_lang(lang, StrId::AttrUnknown));
-        };
-        verify_attr_mapping(UiLanguage::EN);
-        verify_attr_mapping(UiLanguage::RU);
-        verify_attr_mapping(UiLanguage::ZH_CN);
-        STUTTO_ASSERT(std::wstring_view(attribution_display_label(stuttometer::AttributionTag::GAME_ENGINE)) == L"GAME ENGINE");
-        STUTTO_ASSERT(std::wstring_view(attribution_display_label(stuttometer::AttributionTag::DWM_COMPOSITION)) == L"DWM COMPOSITION");
-        STUTTO_ASSERT(std::wstring_view(attribution_display_label(stuttometer::AttributionTag::EXTERNAL_CONTENTION)) == L"EXTERNAL CONTENTION");
-        STUTTO_ASSERT(std::wstring_view(attribution_display_label(stuttometer::AttributionTag::UNKNOWN)) == L"UNKNOWN");
-    }
+    // 4. Positional formatter, display string lookup, and ETW error text.
+    const std::wstring metrics = tr_fmt(StrId::MetricsSummaryFmt, {L"10", L"2", L"1"});
+    STUTTO_ASSERT(metrics.find(L"10") != std::wstring::npos);
+    STUTTO_ASSERT(metrics.find(L"2") != std::wstring::npos);
+    STUTTO_ASSERT(metrics.find(L"1") != std::wstring::npos);
+    STUTTO_ASSERT(!tr_display_reason("CADENCE_JUDDER").empty());
+    STUTTO_ASSERT(!tr_display_source("DXGI_PRESENT_STUTTER").empty());
+    STUTTO_ASSERT(!tr_display_hypothesis("dpc_isr_spike").empty());
+    STUTTO_ASSERT(!format_etw_error_localized(ERROR_ACCESS_DENIED, true, "eaanticheat.sys").empty());
 
-    // 5. Language switch, font family switch, positional formatter, and display string lookup.
-    {
-        ScopedLanguageOverride guard_zh(UiLanguage::ZH_CN);
-        STUTTO_ASSERT(active_language() == UiLanguage::ZH_CN);
-        STUTTO_ASSERT(std::wstring_view(ui_font_family()) == L"Microsoft YaHei UI");
-        STUTTO_ASSERT(tr(StrId::BtnStart) != L"Start");
-        STUTTO_ASSERT(tr_fmt(StrId::MetricsSummaryFmt, {L"10", L"2", L"1"}).find(L"10") != std::wstring::npos);
-        STUTTO_ASSERT(tr_fmt(StrId::MetricsSummaryFmt, {L"10", L"2", L"1"}).find(L"2") != std::wstring::npos);
-        STUTTO_ASSERT(tr_fmt(StrId::MetricsSummaryFmt, {L"10", L"2", L"1"}).find(L"1") != std::wstring::npos);
-        STUTTO_ASSERT(!tr_display_reason("CADENCE_JUDDER").empty());
-        STUTTO_ASSERT(!tr_display_source("DXGI_PRESENT_STUTTER").empty());
-        STUTTO_ASSERT(!tr_display_hypothesis("dpc_isr_spike").empty());
-        STUTTO_ASSERT(!format_etw_error_localized(ERROR_ACCESS_DENIED, true, "eaanticheat.sys").empty());
-
-        // Theme font handle should recreate when language switches to ZH_CN.
-        create_theme_fonts(96);
-        HFONT zh_font = g_font_ui;
-        STUTTO_ASSERT(zh_font != nullptr);
-
-        {
-            ScopedLanguageOverride guard_ru(UiLanguage::RU);
-            STUTTO_ASSERT(active_language() == UiLanguage::RU);
-            STUTTO_ASSERT(std::wstring_view(ui_font_family()) == L"Segoe UI");
-            STUTTO_ASSERT(tr(StrId::BtnStart) != L"Start");
-            create_theme_fonts(96);
-            STUTTO_ASSERT(g_font_ui != nullptr);
-            STUTTO_ASSERT(g_font_ui != zh_font);
-        }
-    }
-
-    // RAII guard restored EN.
-    STUTTO_ASSERT(active_language() == UiLanguage::EN);
-    STUTTO_ASSERT(std::wstring_view(ui_font_family()) == L"Segoe UI");
     create_theme_fonts(96);
     STUTTO_ASSERT(g_font_ui != nullptr);
 
-    std::cout << "  -> GUI i18n table & dynamic font switch PASSED.\n";
+    std::cout << "  -> GUI string table PASSED.\n";
 }
 
 } // namespace
@@ -399,7 +351,7 @@ int main() {
         test_gui_helpers_edit_and_palette();
         test_dark_combo_long_item_regression();
         test_phase4_memory_paint_dc_and_local_timestamps();
-        test_gui_i18n_table_and_font_switch();
+        test_gui_string_table();
         std::cout << ">>> All GUI Helpers tests PASSED! <<<\n\n";
         return 0;
     } catch (const std::exception& e) {

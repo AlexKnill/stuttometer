@@ -59,7 +59,6 @@ constexpr int IDC_SET_COMBO_AUTO_SAVE_MODE = 2039;
 constexpr int IDC_SET_CHK_TRANSITION_SALIENCE = 2040;
 constexpr int IDC_SET_COMBO_UI_SCALE          = 2041;
 constexpr int IDC_SET_CHK_PREWARM             = 2042;
-constexpr int IDC_SET_COMBO_LANGUAGE          = 2043;
 
 
 
@@ -87,9 +86,8 @@ struct SettingsDialogFonts {
 static SettingsDialogFonts create_settings_dialog_fonts(UINT dpi) noexcept {
     if (dpi == 0) dpi = 96;
     const wchar_t* ui_font = i18n::ui_font_family();
-    const bool is_cjk = (i18n::active_language() == i18n::UiLanguage::ZH_CN);
-    const int scale_ui    = scale_px(is_cjk ? 16 : 14, dpi);
-    const int scale_ui_sm = scale_px(is_cjk ? 14 : 12, dpi);
+    const int scale_ui    = scale_px(14, dpi);
+    const int scale_ui_sm = scale_px(12, dpi);
     SettingsDialogFonts f;
     f.ui         = CreateFontW(scale_ui, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, ui_font);
     f.ui_bold    = CreateFontW(scale_ui, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, ui_font);
@@ -154,7 +152,6 @@ struct SettingsDialogState {
 
     HWND h_hotkey_edit{nullptr};
     HWND h_combo_ui_scale{nullptr};
-    HWND h_combo_language{nullptr};
     HWND h_chk_sound{nullptr};
     HWND h_chk_redact{nullptr};
     HWND h_chk_audio{nullptr};
@@ -681,7 +678,6 @@ static void layout_settings_controls(HWND hwnd, SettingsDialogState* state) {
 
     MoveWindow(state->h_chk_sound, L.c1_x + scale_px(14, dpi), L.r2_y - sy + (L.ctrl_h - scale_px(18, dpi)) / 2, scale_px(18, dpi), scale_px(18, dpi), TRUE);
     state->rc_lbl_snd = { L.c1_x + scale_px(32, dpi), L.r2_y, (std::min<int>)(L.c1_x + scale_px(32, dpi) + static_cast<int>(sz_snd.cx) + scale_px(6, dpi), L.c1_x + scale_px(214, dpi)), L.r2_y + L.ctrl_h };
-    MoveWindow(state->h_combo_language, L.c1_x + scale_px(300, dpi), L.r2_y - sy + scale_px(1, dpi), L.c1_w - scale_px(314, dpi), scale_px(150, dpi), TRUE);
 
     MoveWindow(state->h_chk_redact, L.c1_x + scale_px(14, dpi), L.r3_y - sy + (L.ctrl_h - scale_px(18, dpi)) / 2, scale_px(18, dpi), scale_px(18, dpi), TRUE);
     state->rc_lbl_rd = { L.c1_x + scale_px(32, dpi), L.r3_y, (std::min<int>)(L.c1_x + scale_px(32, dpi) + static_cast<int>(sz_rd.cx) + scale_px(6, dpi), L.c1_x + L.c1_w - scale_px(14, dpi)), L.r3_y + L.ctrl_h };
@@ -864,8 +860,6 @@ static void paint_settings_cards(HDC mem_dc, const SettingsLayout& L, SettingsDi
     RECT rc_lbl_scale = { L.c1_x + scale_px(236, dpi), L.r1_y, L.c1_x + scale_px(292, dpi), L.r1_y + L.ctrl_h };
     DrawTextW(mem_dc, i18n::tr(i18n::StrId::SettingsLblScale).data(), -1, &rc_lbl_scale, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     DrawTextW(mem_dc, i18n::tr(i18n::StrId::SettingsChkSoundCues).data(), -1, &state->rc_lbl_snd, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-    RECT rc_lbl_lang = { L.c1_x + scale_px(218, dpi), L.r2_y, L.c1_x + scale_px(292, dpi), L.r2_y + L.ctrl_h };
-    DrawTextW(mem_dc, i18n::tr(i18n::StrId::SettingsLanguage).data(), -1, &rc_lbl_lang, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     DrawTextW(mem_dc, i18n::tr(i18n::StrId::SettingsChkRedactPii).data(), -1, &state->rc_lbl_rd, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     DrawTextW(mem_dc, i18n::tr(i18n::StrId::SettingsChkAudioGlitch).data(), -1, &state->rc_lbl_aud, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     DrawTextW(mem_dc, i18n::tr(i18n::StrId::SettingsChkAutoSave).data(), -1, &state->rc_lbl_auto_save, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -1345,16 +1339,6 @@ static LRESULT CALLBACK SettingsWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, 
                   i18n::tr(i18n::StrId::SettingsComboScaleMedium).data(),
                   i18n::tr(i18n::StrId::SettingsComboScaleLarge).data() }, scale_idx);
 
-            int lang_idx = 0;
-            if (g_settings_config.ui_language == "en") lang_idx = 1;
-            else if (g_settings_config.ui_language == "ru") lang_idx = 2;
-            else if (g_settings_config.ui_language == "zh-CN") lang_idx = 3;
-            state->h_combo_language = create_dropdown(hContent, IDC_SET_COMBO_LANGUAGE,
-                { i18n::tr(i18n::StrId::LangAuto).data(),
-                  i18n::tr(i18n::StrId::LangEn).data(),
-                  i18n::tr(i18n::StrId::LangRu).data(),
-                  i18n::tr(i18n::StrId::LangZhCn).data() }, lang_idx);
-
             state->h_chk_sound     = create_checkbox(hContent, IDC_SET_CHK_SOUND,     g_sound_cues_enabled);
             state->h_chk_redact    = create_checkbox(hContent, IDC_SET_CHK_REDACT,    g_settings_config.redact);
             state->h_chk_audio     = create_checkbox(hContent, IDC_SET_CHK_AUDIO,     g_settings_config.enable_audio);
@@ -1614,7 +1598,6 @@ static LRESULT CALLBACK SettingsWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, 
                 add_hwnd_tool(state->h_combo_buffer,       i18n::tr(i18n::StrId::SettingsTipBuffer).data());
                 add_hwnd_tool(state->h_combo_tier,         i18n::tr(i18n::StrId::SettingsTipTier).data());
                 add_hwnd_tool(state->h_chk_prewarm,        i18n::tr(i18n::StrId::SettingsPrewarmEtwHint).data());
-                add_hwnd_tool(state->h_combo_language,     i18n::tr(i18n::StrId::SettingsLanguageHint).data());
                 add_hwnd_tool(state->h_edit_dpc,           i18n::tr(i18n::StrId::SettingsTipDpc).data());
                 add_hwnd_tool(state->h_edit_isr,           i18n::tr(i18n::StrId::SettingsTipIsr).data());
                 add_hwnd_tool(state->h_edit_disk,          i18n::tr(i18n::StrId::SettingsTipDisk).data());
@@ -2087,9 +2070,6 @@ static LRESULT CALLBACK SettingsWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, 
                     SendMessageW(state->h_chk_prewarm, BM_SETCHECK, BST_CHECKED, 0);
                 }
                 SendMessageW(state->h_combo_ui_scale, CB_SETCURSEL, 0, 0);
-                if (state->h_combo_language) {
-                    SendMessageW(state->h_combo_language, CB_SETCURSEL, 0, 0);
-                }
                 state->advanced_unlocked = false;
                 update_settings_dependencies(state);
                 RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
@@ -2352,22 +2332,6 @@ static LRESULT CALLBACK SettingsWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, 
                 int scale_sel = static_cast<int>(SendMessageW(state->h_combo_ui_scale, CB_GETCURSEL, 0, 0));
                 g_settings_config.ui_scale = (scale_sel == 2) ? 1.5 : ((scale_sel == 1) ? 1.25 : 1.0);
 
-                if (state->h_combo_language) {
-                    const i18n::UiLanguage prev_lang = i18n::active_language();
-                    const int lang_sel = static_cast<int>(SendMessageW(state->h_combo_language, CB_GETCURSEL, 0, 0));
-                    switch (lang_sel) {
-                        case 1:  g_settings_config.ui_language = "en"; break;
-                        case 2:  g_settings_config.ui_language = "ru"; break;
-                        case 3:  g_settings_config.ui_language = "zh-CN"; break;
-                        case 0:
-                        default: g_settings_config.ui_language = "auto"; break;
-                    }
-                    const i18n::UiLanguage next_lang = i18n::apply_config_language(g_settings_config.ui_language);
-                    if (next_lang != prev_lang && g_hwnd_main && IsWindow(g_hwnd_main)) {
-                        PostMessageW(g_hwnd_main, WM_STUTTO_LANGUAGE_CHANGED, 0, 0);
-                    }
-                }
-
                 if (g_hwnd_main && IsWindow(g_hwnd_main)) {
                     UnregisterHotKey(g_hwnd_main, ID_HOTKEY_TOGGLE_CAPTURE);
                     bool hotkey_conflict = false;
@@ -2561,7 +2525,6 @@ void settings_dialog_apply_fonts(HWND hDlg) {
     const FontEntry entries[] = {
         { &state->h_hotkey_edit,          f_ui_bold, false },
         { &state->h_combo_ui_scale,       f_ui,      true  },
-        { &state->h_combo_language,       f_ui,      true  },
         { &state->h_chk_sound,            f_ui,      false },
         { &state->h_chk_redact,           f_ui,      false },
         { &state->h_chk_audio,            f_ui,      false },

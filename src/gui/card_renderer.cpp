@@ -767,7 +767,7 @@ static void draw_card(
 
             std::wstring meta_str = meta_ss.str();
             RectF rc_meta(side_margin + 280.0f * s, pg.graph_y + 10.0f * s, pg.content_w - 296.0f * s, 20.0f * s);
-            // Use font_small (Microsoft YaHei UI in ZH-CN) instead of Consolas to avoid GDI+ CJK tofu boxes (Trap D).
+            // Use font_small instead of Consolas (Trap D).
             g.DrawString(meta_str.c_str(), -1, &font_small, rc_meta, &fmt_right, &br_dim);
         }
     }
@@ -1029,7 +1029,7 @@ static void draw_card(
                     std::wstring center_lbl(i18n::tr(
                         (max_abs_offset_ms >= 1000.0) ? i18n::StrId::CardTriggerAxisSec : i18n::StrId::CardTriggerAxisMs));
                     RectF center_meas;
-                    // Use font_small (Microsoft YaHei UI in ZH-CN) instead of Consolas to avoid GDI+ CJK tofu boxes (Trap D).
+                    // Use font_small instead of Consolas (Trap D).
                     g.MeasureString(center_lbl.c_str(), -1, &font_small, PointF(0.0f, 0.0f), &fmt_typo, &center_meas);
                     const float center_w = std::min(150.0f * s, center_meas.Width + 8.0f * s);
 
