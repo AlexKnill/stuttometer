@@ -618,6 +618,67 @@ static void test_verdict_unsorted_and_early() {
     STUTTO_ASSERT(is(s, StallVerdict::INCONCLUSIVE));
 }
 
+static void test_verdict_needs_one_shared_silence() {
+    std::cout << "[TEST] All cores must be silent at the same time...\n";
+    // Three unpinned cores beat through a stall with no records in it.
+    Scene s = make_scene();
+    stop_events(s);
+    for (size_t i = 3; i < 12; ++i) stop_beats(s.cores[i], kStart, kEnd);
+    for (size_t i = 0; i < 3; ++i) s.cores[i].pinned = false;
+    STUTTO_ASSERT(is(s, StallVerdict::SOME_CORES_SILENT));
+
+    // A 50 ms stall: each core is silent long enough, but the two halves at different times.
+    s = make_scene();
+    s.in.stall.end_qpc = kStart + 50 * kMs;
+    stop_events(s, kStart, s.in.stall.end_qpc);
+    stop_all_beats(s, kStart, s.in.stall.end_qpc);
+    for (size_t i = 0; i < 12; ++i) {
+        auto& beats = s.cores[i].beats;
+        beats.push_back(kStart + (i < 6 ? 3 : 31) * kMs);
+        beats.push_back(kStart + (i < 6 ? 19 : 46) * kMs);
+        std::sort(beats.begin(), beats.end());
+    }
+    STUTTO_ASSERT(is(s, StallVerdict::SOME_CORES_SILENT));
+    for (const auto& core : analyze(s).cores) STUTTO_ASSERT(core.stopped);
+
+    // The shared silence has the same 20 ms allowance, here against an unjudged core.
+    s = everything_stops();
+    s.cores[0].pinned = false;
+    s.cores[0].beats.push_back(kStart + 20 * kMs);
+    std::sort(s.cores[0].beats.begin(), s.cores[0].beats.end());
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+    s = everything_stops();
+    s.cores[0].pinned = false;
+    s.cores[0].beats.push_back(kStart + 20 * kMs + 1);
+    std::sort(s.cores[0].beats.begin(), s.cores[0].beats.end());
+    STUTTO_ASSERT(is(s, StallVerdict::SOME_CORES_SILENT));
+}
+
+static void test_verdict_incomplete_events() {
+    std::cout << "[TEST] Events that were not all in yet...\n";
+    Scene s = everything_stops();
+    s.in.events_complete = false;
+    STUTTO_ASSERT(inconclusive(s, StallReason::EVENTS_LATE));
+}
+
+static void test_verdict_baseline_starts_with_recording() {
+    std::cout << "[TEST] The baseline starts no earlier than the recording...\n";
+    Scene s = make_scene();
+    s.in.stall.end_qpc = kStart + 100 * kMs;
+    s.in.capture_start_qpc = kStart - 900 * kMs;
+    remove_samples(s);
+    stop_events(s, 0, s.in.capture_start_qpc - 1);
+    stop_events(s, kStart, s.in.stall.end_qpc);
+    stop_all_beats(s, kStart, s.in.stall.end_qpc);
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+    STUTTO_ASSERT(analyze(s).baseline_event_silence_ms < 7.0);
+
+    // The same when the captured window starts there.
+    s.in.capture_start_qpc = kSecond;
+    s.in.window_from_qpc = kStart - 900 * kMs;
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+}
+
 static void test_verdict_busiest() {
     std::cout << "[TEST] Busiest programs...\n";
     Scene s = everything_stops();
@@ -684,6 +745,9 @@ int main() {
     test_verdict_heartbeat_off();
     test_verdict_silence_limit();
     test_verdict_unsorted_and_early();
+    test_verdict_needs_one_shared_silence();
+    test_verdict_incomplete_events();
+    test_verdict_baseline_starts_with_recording();
     test_verdict_busiest();
     test_verdict_names();
 #ifdef _WIN32

@@ -124,6 +124,7 @@ struct StallInput {
     bool kernel_trace_on{true};
     LossCounts lost;  // around the stall only
     uint64_t ring_drops{0};
+    bool events_complete{true};  // false when the wait for late events ran out
 };
 
 struct CoreStallInfo {
@@ -147,7 +148,9 @@ struct SystemStallAnalysis {
     StallReason reason{StallReason::NONE};
     bool heartbeat_on{true};
     bool samples_working{false};
-    double beat_silence_ms{0.0};   // longest time in the stall with no beat from any judged core
+    // Longest time in the stall with no beat from any judged core. 0 when the heartbeat is off or no core
+    // was judged: not measured, rather than never silent.
+    double beat_silence_ms{0.0};
     double event_silence_ms{0.0};  // the same for all records, samples included
     double baseline_event_silence_ms{0.0};
     std::vector<CoreStallInfo> cores;
@@ -156,6 +159,7 @@ struct SystemStallAnalysis {
 
 // Decides whether every core stopped during a stall. `cores` is indexed like EtwEventRecord::cpu_index;
 // `events` may be in any order. Allocates: not for hot paths.
+// Expects a gap of at least 50 ms, as StallGate produces.
 SystemStallAnalysis analyze_system_stall(const StallInput& in, const std::vector<CoreBeats>& cores,
                                          const std::vector<EtwEventRecord>& events);
 

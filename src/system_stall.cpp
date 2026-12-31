@@ -194,7 +194,10 @@ SystemStallAnalysis analyze_system_stall(const StallInput& in, const std::vector
 
     const uint64_t gap = end - start;
     const uint64_t slack = in.qpc_freq / 50;  // 20 ms
-    const uint64_t baseline_from = saturating_sub(start, in.qpc_freq);  // 1 second before
+    const uint64_t second_before = saturating_sub(start, in.qpc_freq);
+    const uint64_t recorded_from = std::max(in.window_from_qpc, in.capture_start_qpc);
+    // Nothing is known about the time before the recording, so it is not silence.
+    const uint64_t baseline_from = std::min(start, std::max(second_before, recorded_from));
     const auto to_ms = [&](uint64_t ticks) {
         return static_cast<double>(ticks) * 1000.0 / static_cast<double>(in.qpc_freq);
     };
@@ -239,12 +242,15 @@ SystemStallAnalysis analyze_system_stall(const StallInput& in, const std::vector
     size_t judged = 0;
     size_t stopped = 0;
     std::vector<uint64_t> judged_beats;  // of all judged cores, inside the stall
+    std::vector<uint64_t> activity = stall_marks;  // all records and the beats of every core
     for (size_t i = 0; i < cores.size(); ++i) {
         const std::vector<uint64_t>& beats = cores[i].beats;
         const auto first = std::lower_bound(beats.begin(), beats.end(), start);
         const std::vector<uint64_t> inside(first, std::upper_bound(first, beats.end(), end));
-        const auto baseline_beats = first - std::lower_bound(beats.begin(), first, baseline_from);
+        const auto baseline_beats = first - std::lower_bound(beats.begin(), first, second_before);
         const Span silence = longest_silence(inside, start, end);
+
+        activity.insert(activity.end(), inside.begin(), inside.end());
 
         CoreStallInfo info;
         info.samples = core_samples[i];
@@ -277,11 +283,10 @@ SystemStallAnalysis analyze_system_stall(const StallInput& in, const std::vector
     const auto inconclusive = [&](StallReason reason) { return conclude(StallVerdict::INCONCLUSIVE, reason); };
 
     // Is the evidence complete?
-    const uint64_t recorded_from = std::max(in.window_from_qpc, in.capture_start_qpc);
     if (in.lost.events > 0 || in.lost.buffers > 0 || in.ring_drops > 0) return inconclusive(StallReason::EVENTS_LOST);
     if (recorded_from + in.qpc_freq * 9 / 10 > start) return inconclusive(StallReason::WINDOW_CUT_SHORT);
     if (!in.kernel_trace_on) return inconclusive(StallReason::KERNEL_TRACE_OFF);
-    if (!caught_up) return inconclusive(StallReason::EVENTS_LATE);
+    if (!in.events_complete || !caught_up) return inconclusive(StallReason::EVENTS_LATE);
 
     // Did every core's heartbeat stop?
     if (in.heartbeat_on) {
@@ -293,6 +298,11 @@ SystemStallAnalysis analyze_system_stall(const StallInput& in, const std::vector
 
     // Was anything still running?
     if (!is_stopped(event_silence)) return conclude(StallVerdict::INTERRUPTS_RUNNING);
+    if (in.heartbeat_on) {
+        // Each core was silent long enough, but they must also have been silent at the same time.
+        std::sort(activity.begin(), activity.end());
+        if (!is_stopped(longest_silence(activity, start, end))) return conclude(StallVerdict::SOME_CORES_SILENT);
+    }
     if (result.samples_working) return conclude(StallVerdict::ALL_CORES_SILENT);
 
     // Without samples, silence is weaker evidence.
