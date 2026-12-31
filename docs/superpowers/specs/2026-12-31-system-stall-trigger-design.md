@@ -1,6 +1,9 @@
 # System stall trigger: design
 
-Status: draft, waiting for approval. Base: upstream acf162f.
+Status: revision 2, waiting for approval. Base: upstream acf162f.
+
+Revision 1 was approved on 2026-12-31. Revision 2 replaces CPU samples with a heartbeat thread on each core, because
+the phase 0 tests showed that samples cannot do the job. See "What phase 0 showed".
 
 ## Why
 
@@ -43,16 +46,32 @@ How to tell that every core stopped:
 
 | | How | Trade-off |
 |---|---|---|
-| **A. CPU samples (picked)** | Turn on Windows' sampled profile events, about 1,000 per second per core, as a heartbeat | Steady signal, including at idle. About 24,000 events per second on a 24-thread CPU |
-| B. Samples plus context switches | Also record every thread switch | Shows what was running, but can overwrite evidence in busy games |
-| C. Interrupts and DPCs only | What the default tier records today | No new load, but idle cores are often quiet, so it is weakest at idle |
+| A. CPU samples (approved first, now rejected) | Turn on Windows' sampled profile events as a heartbeat | Cheap, but few samples arrive from idle cores |
+| B. Samples plus context switches | Also record every thread switch | Same gap at idle, and can overwrite evidence in busy games |
+| C. Interrupts and DPCs only | What the default tier records today | No new load, but most cores are quiet for longer than a freeze |
+| **D. Our own heartbeat (proposed)** | One small thread per core wakes about 64 times a second and notes the time. Used together with C's events | Steady on every core, tiny cost. Wakes idle cores |
 
-Picked: A, if the extra load is small. If it measures at 1% of total CPU or more, fall back to C. The analysis is the
-same for both; C will answer "inconclusive" more often.
+**D may change what it measures.** Waking every core 64 times a second could hide a freeze that only happens in deep
+idle. So the heartbeat has its own switch, separate from the detector. If a night with it on catches nothing, the next
+night runs with it off.
 
-**A may change what it measures.** Waking every core 1,000 times a second keeps it out of deep idle, and these freezes
-happen at idle. So the samples have their own switch, separate from the detector. If a night with samples on catches
-nothing, the next night runs with them off.
+## What phase 0 showed
+
+One Windows 11 PC, 12 logical cores, 275 seconds each with the heartbeat on at idle and in a light game (about 8% CPU).
+
+| | CPU samples | Heartbeat |
+|---|---|---|
+| Longest silence on a core | 0.4 to 1.1 seconds on 11 of 12 cores | 31 ms |
+| Times all cores stopped together for 50 ms or more | not measured | 0 |
+| Longest time with no beat from any core | not applicable | 16.6 ms |
+| Added load | about 0.5 points of CPU at idle, too small to measure in the game | about 0.02% of CPU for the tool itself |
+
+- Windows events from all cores together were never silent for more than 6.2 ms.
+- Blocking one core for 200 ms showed only on that core. Blocking all of them showed a 215 ms gap on every core, while
+  371 Windows events still arrived. So a program hogging the CPU looks different from a full stop.
+
+**Not tested:** a real firmware freeze, a heavy game, Memory Integrity on, and the screen off. The 6 ms event rhythm
+may come from the display, so it may disappear when the screen turns off.
 
 ## Design
 
@@ -68,20 +87,35 @@ nothing, the next night runs with them off.
 - Stalls ignore the target process, because the whole machine is affected. They always count as DANGER, and the
   loading-screen filter never hides them.
 
+### The heartbeat
+
+- One thread per logical core, tied to that core, at time-critical priority. It loops on `Sleep(1)`, which comes to
+  about 64 wakes a second, and stores the time in a fixed-size buffer. It runs only while capturing.
+- It never triggers a report. It is evidence for a stall the detector found.
+- If a thread cannot be tied to its core, that core is not judged.
+
 ### Deciding what stopped
 
-The capture window covers 1 second before the stall (the baseline), the stall, and the normal time after it.
+The capture window covers 1 second before the stall (the baseline), the stall, and the normal time after it. Two
+signals are compared: the heartbeats, and the Windows events from all cores taken together.
 
-1. From the baseline, find which cores were sending a steady heartbeat. Only those cores are judged.
-2. Find the longest stretch inside the stall when no judged core recorded any event: the common silence.
-3. Give one verdict:
+"Stopped" means silent for at least the gap minus 20 ms.
 
 | Verdict | Rule |
 |---|---|
-| `all_cores_silent` | Common silence is at least the gap minus 20 ms, and at least 75% of logical cores could be judged |
-| `some_cores_silent` | At least one judged core was silent that long, but not all |
-| `cores_active` | No judged core was silent that long |
-| `inconclusive` | Events were lost near the stall, too few cores could be judged, or the window was cut short. The reason is included |
+| `all_cores_silent` | No beat and no Windows event from any core |
+| `interrupts_running` | No beat from any core, but Windows events kept arriving. Something held programs up while the cores still ran |
+| `some_cores_silent` | At least one core's heartbeat stopped, but not all |
+| `cores_active` | No core's heartbeat stopped. Only the detector was delayed |
+| `inconclusive` | See below. The reason is included |
+
+It is `inconclusive` when events were lost near the stall, the window was cut short, or fewer than 75% of cores had a
+working heartbeat. It is also `inconclusive` when no core beat and no event arrived, but events had already been silent
+for more than half the stall's length at some point in the baseline. Then the silence proves nothing. This covers a PC
+that goes very quiet with the screen off.
+
+With the heartbeat switched off, only the Windows events are left. The verdict is then `all_cores_silent`,
+`interrupts_running` or `inconclusive`, and the report says the heartbeat was off.
 
 Lost events only count if they were lost around the stall. The app currently compares loss counts with the previous
 report, which could be hours earlier, so one early loss would spoil a whole night. The session loop will record the loss
@@ -99,8 +133,8 @@ real captures.
 
 - `TriggerSource::SYSTEM_STALL = 7`, shown as "System stall". `TriggerInfo` stays 64 bytes: the start is derived from
   the end time and the duration.
-- Reports gain a `system_stall` section: gap, start and end time, verdict, reason, common silence, and per core the
-  baseline rate, event count and longest silence. The report schema goes from 1.6 to 1.7.
+- Reports gain a `system_stall` section: gap, start and end time, verdict, reason, longest silence of all beats and of
+  all events, and per core the beat count and longest gap. The report schema goes from 1.6 to 1.7.
 - Stalls are left out of the session's stutter counts for now, so they do not distort frame statistics.
 - The capture window for this trigger is the gap plus 1 second, up to 6 seconds.
 
@@ -111,8 +145,9 @@ real captures.
   usual folder under `%LOCALAPPDATA%` is hidden from most people. The Desktop is looked up with
   `SHGetKnownFolderPath(FOLDERID_Desktop)`, since OneDrive often moves it. If the lookup fails, use the app's usual folder. Existing users' settings are untouched.
 - **Sleep:** while capturing, ask Windows not to put the PC to sleep. The screen can still turn off.
-- **Switches:** two checkboxes in Settings, both on by default: "Detect system stalls" and "Use CPU samples".
-- The CLI gets the matching `--no-system-stall` and `--no-cpu-samples`.
+- **Switches:** two checkboxes in Settings, both on by default: "Detect system stalls" and
+  "Use core heartbeat".
+- The CLI gets the matching `--no-system-stall` and `--no-core-heartbeat`.
 - The on-screen pop-up stays off by default, as it is today.
 
 The auto-save default, the sleep request, the CI change and this document each get their own commit, so they can be left
@@ -135,19 +170,18 @@ workflow is used.
 
 ## Order of work
 
-**Phase 0, a throwaway test build.** Upstream has the code for CPU samples but nothing turns it on, so it may never have
-run on a real PC. Before building on it, a small test build turns samples on and logs, per core and per second, how many
-arrive, plus lost events and CPU use. Run it for 10 minutes at idle and 10 minutes in a game. This decides A or C.
+**Phase 0, throwaway test builds.** Done, except for one 10-minute run with the screen off. That run does not block the
+plan, but it must pass before the build goes out.
 
-**Then, one commit each:** types and labels; detector and queue; verdicts and report; settings, CLI, auto-save and
+**Then, one commit each:** types and labels; detector and queue; heartbeat; verdicts and report; settings, CLI, auto-save and
 sleep; tests.
 
 ## Checks before it goes out
 
 1. CI passes in Debug and Release, and `stuttometer.exe --self-check` is clean.
-2. The phase 0 results hold in the real build: load, steady heartbeat on idle cores, and no regular event loss.
+2. The phase 0 results hold in the real build: load, steady heartbeat on every core, and no regular event loss.
 3. If possible, repeat the heartbeat check with Memory Integrity on.
-4. **False alarm:** suspend the app for 1 second. It must report a stall and must not say `all_cores_silent`.
+4. **False alarm:** suspend the app for 1 second. It must report a stall and say `interrupts_running`.
 5. **Quiet run:** 1 hour at idle with no reports from this trigger.
 6. **Auto-save:** force a stall, then end the app from Task Manager. The report must be in the file.
 
@@ -156,4 +190,4 @@ made-up events until the affected PC catches one.
 
 ## Left to the builder
 
-File layout, names, the queue implementation, and the exact baseline rate that counts as a steady heartbeat.
+File layout, names, and the queue and heartbeat buffer implementations.
