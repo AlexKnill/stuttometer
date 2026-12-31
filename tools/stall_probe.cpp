@@ -197,6 +197,7 @@ std::vector<uint64_t> merge_beats(const Heartbeat& hb, size_t core_count) {
 struct Mark {
     uint64_t qpc;
     uint32_t core;
+    bool sample;
 };
 
 struct Capture {
@@ -208,8 +209,14 @@ struct Capture {
     std::vector<stuttometer::EtwEventRecord> scratch;
     uint64_t ring_drops{0};
 
-    explicit Capture(uint64_t qpc_freq)
-        : cfg(stuttometer::session_helpers::make_etw_config("standard", true)),
+    static stuttometer::EtwSessionConfig make_config(bool samples_on) {
+        auto c = stuttometer::session_helpers::make_etw_config("standard", true);
+        c.enable_kernel_profile = samples_on;
+        return c;
+    }
+
+    explicit Capture(uint64_t qpc_freq, bool samples_on = false)
+        : cfg(make_config(samples_on)),
           recorder(stuttometer::compute_recommended_buffer_slots(cfg, 65536U)),
           engine(trigger_cfg, qpc_freq),
           session(recorder, engine, cfg) {}
@@ -230,7 +237,10 @@ struct Capture {
         uint64_t drops = 0;
         recorder.snapshot(from, to, scratch, &drops);
         ring_drops += drops;
-        for (const auto& ev : scratch) out.push_back({ev.qpc_timestamp, static_cast<uint32_t>(ev.cpu_index)});
+        for (const auto& ev : scratch) {
+            out.push_back({ev.qpc_timestamp, static_cast<uint32_t>(ev.cpu_index),
+                           ev.category == static_cast<uint16_t>(stuttometer::EventCategory::PROFILE)});
+        }
     }
 };
 
@@ -386,8 +396,8 @@ struct BlockTest {
     std::vector<Mark> marks;
 };
 
-bool run_self_test(std::ostream& os, DWORD core_count, uint64_t qpc_freq) {
-    Capture cap(qpc_freq);
+bool run_self_test(std::ostream& os, DWORD core_count, uint64_t qpc_freq, bool samples_on) {
+    Capture cap(qpc_freq, samples_on);
     if (!cap.start()) return false;
     // High class: the heartbeat runs at 13 and the blocker at 15, so the blocker always wins.
     SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
@@ -457,8 +467,68 @@ bool run_self_test(std::ostream& os, DWORD core_count, uint64_t qpc_freq) {
         }
         os << ", no beat from any core for " << to_ms(together.length(), qpc_freq) << " ms ("
            << count << " Windows events from " << cores << " cores in that time)\n";
+        if (samples_on) {
+            std::vector<uint64_t> per_core(core_count, 0);
+            for (const auto& m : t.marks) {
+                if (m.sample && m.core < core_count && m.qpc > together.start && m.qpc < together.end) ++per_core[m.core];
+            }
+            if (t.cores.size() > 1) {
+                os << "    CPU samples while all cores were blocked, per core:";
+                for (const uint64_t n : per_core) os << " " << n;
+                os << "\n";
+            }
+        }
     }
     os << "\n";
+    return true;
+}
+
+// ---- Samples check: how quiet is a healthy PC once CPU samples are counted too? ----
+
+bool run_sample_baseline(std::ostream& os, DWORD core_count, uint64_t qpc_freq) {
+    Capture cap(qpc_freq, true);
+    if (!cap.start()) return false;
+    Heartbeat hb(core_count, THREAD_PRIORITY_TIME_CRITICAL);
+    Sleep(SETTLE_SECONDS * 1000);
+    const uint64_t lag = from_ms(SNAPSHOT_LAG_MS, qpc_freq);
+    const uint64_t begin = stuttometer::get_current_qpc() - lag;
+    uint64_t from = begin;
+    uint64_t to = begin;
+    int off_seconds = 0;
+    constexpr int seconds = 30;
+    std::vector<Mark> marks;
+    for (int i = 0; i < seconds; ++i) {
+        Sleep(1000);
+        cap.session.flush_buffers();
+        to = stuttometer::get_current_qpc() - lag;
+        cap.collect(from, to, marks);
+        from = to + 1;
+        if (g_display_state.load(std::memory_order_relaxed) == 0) ++off_seconds;
+    }
+    hb.stop();
+    cap.session.stop();
+    const std::vector<uint64_t> times = sorted_times(marks);
+    uint64_t samples = 0;
+    uint64_t fewest = UINT64_MAX;
+    const uint64_t second = from_ms(1000.0, qpc_freq);
+    std::vector<uint64_t> per_second(static_cast<size_t>((to - begin) / second) + 1, 0);
+    for (const auto& m : marks) {
+        if (!m.sample) continue;
+        ++samples;
+        ++per_second[static_cast<size_t>((m.qpc - begin) / second)];
+    }
+    per_second.pop_back(); // the last second is partial
+    for (const uint64_t n : per_second) fewest = std::min(fewest, n);
+    const GapStats quiet = find_gaps(times, begin, to, qpc_freq);
+    const GapStats beats = find_gaps(merge_beats(hb, core_count), begin, to, qpc_freq);
+    os << "NORMAL RUNNING, samples and heartbeat on, " << seconds << " s | screen off " << off_seconds << " s"
+       << " | events lost " << cap.session.events_lost() << " | ring drops " << cap.ring_drops << "\n"
+       << "  samples per second, all cores: " << samples / static_cast<uint64_t>(seconds)
+       << " | fewest in one second: " << fewest << "\n"
+       << "  longest silence of events and samples together: " << to_ms(quiet.longest.length(), qpc_freq)
+       << " ms | silences of 50 ms or more: " << quiet.stalls.size() << "\n"
+       << "  all cores stopped together: " << beats.stalls.size() << " times | longest gap with no beat "
+       << to_ms(beats.longest.length(), qpc_freq) << " ms\n\n";
     return true;
 }
 
@@ -469,16 +539,17 @@ int run() {
               << "  1 = idle test (start it, then leave the PC alone)\n"
               << "      It first freezes the PC on purpose for a fifth of a second, to check itself.\n"
               << "  2 = game test (start it, then play normally)\n"
-              << "  3 = screen-off test (it turns the screen off; do not touch the mouse or keyboard)\n\n"
-              << "Type 1, 2 or 3 and press Enter: ";
+              << "  3 = screen-off test (it turns the screen off; do not touch the mouse or keyboard)\n"
+              << "  4 = quick check, about 2 minutes (freezes the PC briefly, then turns the screen off)\n\n"
+              << "Type 1, 2, 3 or 4 and press Enter: ";
     std::string choice;
     std::getline(std::cin, choice);
-    if (choice != "1" && choice != "2" && choice != "3") {
-        std::cout << "Please run it again and type 1, 2 or 3.\n";
+    if (choice != "1" && choice != "2" && choice != "3" && choice != "4") {
+        std::cout << "Please run it again and type 1, 2, 3 or 4.\n";
         return 1;
     }
     const bool screen_off = choice == "3";
-    const std::string mode = (choice == "1") ? "idle" : (choice == "2") ? "game" : "screen_off";
+    const std::string mode = (choice == "1") ? "idle" : (choice == "2") ? "game" : (choice == "3") ? "screen_off" : "quick_check";
 
     if (!stuttometer::enable_system_profile_privilege()) {
         std::cout << "Warning: could not enable the system profile privilege.\n";
@@ -501,14 +572,14 @@ int run() {
     }
     if (mode == "idle") {
         std::cout << "\nSelf-test...\n" << std::flush;
-        if (!run_self_test(report, core_count, qpc_freq)) return 1;
+        if (!run_self_test(report, core_count, qpc_freq, false)) return 1;
     }
 
     double busy[2]{};
     double process[2]{};
     std::vector<double> differences;
     uint64_t all_core_stalls = 0;
-    for (int round = 1; round <= ROUNDS; ++round) {
+    for (int round = 1; round <= ROUNDS && mode != "quick_check"; ++round) {
         double round_busy[2]{};
         for (int step = 0; step < 2; ++step) {
             // Swap the order every round, so slow drift in the PC's own load cancels out.
@@ -525,14 +596,30 @@ int run() {
         }
         differences.push_back(round_busy[1] - round_busy[0]);
     }
-    std::sort(differences.begin(), differences.end());
-    report << "SUMMARY  whole PC busy: off " << busy[0] << "%, on " << busy[1]
-           << "%, middle difference " << differences[differences.size() / 2] << " points\n"
-           << std::setprecision(3)
-           << "SUMMARY  this tool:     off " << process[0] << "%, on " << process[1]
-           << "%, difference " << (process[1] - process[0]) << " points\n"
-           << "SUMMARY  all cores stopped together: " << all_core_stalls << " times in "
-           << ROUNDS * MEASURE_SECONDS << " seconds\n";
+    if (mode == "quick_check") {
+        for (const bool off : {false, true}) {
+            if (off) {
+                std::cout << "\nThe screen turns off in 5 seconds. Do not touch the mouse or keyboard for a minute.\n" << std::flush;
+                Sleep(5000);
+                turn_display_off();
+                Sleep(5000);
+            }
+            std::cout << "Checking with the screen " << (off ? "off" : "on") << "...\n" << std::flush;
+            report << "===== SCREEN " << (off ? "OFF" : "ON") << " =====\n";
+            if (!run_sample_baseline(report, core_count, qpc_freq)) return 1;
+            if (!run_self_test(report, core_count, qpc_freq, true)) return 1;
+            report << "Screen was " << (g_display_state.load() == 0 ? "off" : "on") << " at the end of this part.\n\n";
+        }
+    } else {
+        std::sort(differences.begin(), differences.end());
+        report << "SUMMARY  whole PC busy: off " << busy[0] << "%, on " << busy[1]
+               << "%, middle difference " << differences[differences.size() / 2] << " points\n"
+               << std::setprecision(3)
+               << "SUMMARY  this tool:     off " << process[0] << "%, on " << process[1]
+               << "%, difference " << (process[1] - process[0]) << " points\n"
+               << "SUMMARY  all cores stopped together: " << all_core_stalls << " times in "
+               << ROUNDS * MEASURE_SECONDS << " seconds\n";
+    }
 
     wchar_t exe_path[MAX_PATH]{};
     GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
