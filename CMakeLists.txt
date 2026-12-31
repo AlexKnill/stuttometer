@@ -388,6 +388,14 @@ stuttometer_apply_warnings(test_id_remapper)
 add_test(NAME test_id_remapper COMMAND test_id_remapper)
 set_tests_properties(test_id_remapper PROPERTIES TIMEOUT 30)
 
+add_executable(test_system_stall
+  tests/test_system_stall.cpp
+)
+target_link_libraries(test_system_stall PRIVATE stuttometer_core)
+stuttometer_apply_warnings(test_system_stall)
+add_test(NAME test_system_stall COMMAND test_system_stall)
+set_tests_properties(test_system_stall PROPERTIES TIMEOUT 30)
+
 add_executable(test_async_report_writer
   tests/test_async_report_writer.cpp
 )

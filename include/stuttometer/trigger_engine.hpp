@@ -22,7 +22,8 @@ enum class TriggerSource : uint8_t {
     MANUAL                = 3,
     KERNEL_FRAME_STALL    = 4,
     DWM_GLITCH            = 5,
-    FRAME_PACING_JUDDER   = 6
+    FRAME_PACING_JUDDER   = 6,
+    SYSTEM_STALL          = 7
 };
 
 inline std::string_view trigger_source_to_string(TriggerSource src) noexcept {
@@ -33,6 +34,7 @@ inline std::string_view trigger_source_to_string(TriggerSource src) noexcept {
         case TriggerSource::KERNEL_FRAME_STALL:   return "KERNEL_FRAME_STALL";
         case TriggerSource::DWM_GLITCH:           return "DWM_GLITCH";
         case TriggerSource::FRAME_PACING_JUDDER:  return "FRAME_PACING_JUDDER";
+        case TriggerSource::SYSTEM_STALL:         return "SYSTEM_STALL";
         default:                                  return "NONE";
     }
 }

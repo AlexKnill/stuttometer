@@ -258,6 +258,11 @@ MetricSeverity classify_severity(
         return MetricSeverity::DANGER;
     }
 
+    // A whole-PC freeze is always severe, whatever the display refresh rate.
+    if (trigger.source == TriggerSource::SYSTEM_STALL) {
+        return MetricSeverity::DANGER;
+    }
+
     // Hardware vblank interval reference: pinned to physical display timing.
     // Note: hardware_vblank_ms is currently a session-start snapshot from the primary monitor.
     const double vblank_ref = (std::isfinite(vblank_interval_ms) && vblank_interval_ms > 0.0)

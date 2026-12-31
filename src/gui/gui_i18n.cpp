@@ -153,6 +153,7 @@ constexpr std::array<std::wstring_view, kStrCount> kTable = {{
     /* SourceKernelFrameStall */       L"Kernel Frame Stall",
     /* SourceDwmGlitch */              L"DWM Glitch",
     /* SourcePacingJudder */           L"Pacing Judder",
+    /* SourceSystemStall */            L"System stall",
 
     // Display Hypotheses
     /* HypDpcIsrSpike */               L"DPC / ISR Execution Spike",
@@ -170,6 +171,8 @@ constexpr std::array<std::wstring_view, kStrCount> kTable = {{
     /* HypPhysicalAllocStall */        L"Contiguous Physical Memory Allocation Stall",
     /* HypFramePacingJudder */         L"Presentation Frame Pacing Judder",
     /* HypUnprofiledHardwareSmi */     L"Unprofiled Hardware or Firmware SMI Stall",
+    /* HypSystemWideBlackout */        L"All CPU cores stopped",
+    /* HypSystemStallUnexplained */    L"System stall, cause unknown",
     /* HypInsufficientEvidence */      L"Insufficient Diagnostic Evidence",
     /* HypUnattributed */              L"Unattributed Anomaly",
 
@@ -654,6 +657,7 @@ std::wstring_view tr_display_source(std::string_view raw) noexcept {
     if (raw == "KERNEL_FRAME_STALL" || raw == "Kernel Frame Stall")         return tr(StrId::SourceKernelFrameStall);
     if (raw == "DWM_GLITCH" || raw == "DWM Glitch")                         return tr(StrId::SourceDwmGlitch);
     if (raw == "FRAME_PACING_JUDDER" || raw == "Pacing Judder")             return tr(StrId::SourcePacingJudder);
+    if (raw == "SYSTEM_STALL" || raw == "System stall")                     return tr(StrId::SourceSystemStall);
     if (raw == "NONE" || raw == "None" || raw.empty())                      return tr(StrId::None);
     return {};
 }
@@ -674,6 +678,8 @@ std::wstring_view tr_display_hypothesis(std::string_view raw) noexcept {
     if (raw == "physical_memory_allocation_latency")                        return tr(StrId::HypPhysicalAllocStall);
     if (raw == "frame_pacing_judder")                                       return tr(StrId::HypFramePacingJudder);
     if (raw == "unprofiled_hardware_or_smi_stall")                          return tr(StrId::HypUnprofiledHardwareSmi);
+    if (raw == "system_wide_execution_blackout")                            return tr(StrId::HypSystemWideBlackout);
+    if (raw == "system_stall_unexplained")                                  return tr(StrId::HypSystemStallUnexplained);
     if (raw == "insufficient_evidence")                                     return tr(StrId::HypInsufficientEvidence);
     if (raw == "unattributed")                                              return tr(StrId::HypUnattributed);
     if (raw == "none" || raw == "None" || raw.empty())                      return tr(StrId::None);

@@ -872,6 +872,11 @@ void SessionBenchmark::ingest_report(const DiagnosticReport& report) {
         return;
     }
 
+    // A whole-PC freeze is not a stutter of the game: keep it out of every benchmark total.
+    if (report.trigger.source == TriggerSource::SYSTEM_STALL) {
+        return;
+    }
+
     // Hypothesis extraction (moved above severity branching)
     std::string hyp = "unattributed";
     double conf = 0.0;

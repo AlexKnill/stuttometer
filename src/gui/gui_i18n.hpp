@@ -143,6 +143,7 @@ enum class StrId : uint16_t {
     SourceKernelFrameStall,
     SourceDwmGlitch,
     SourcePacingJudder,
+    SourceSystemStall,
 
     // Display Hypotheses
     HypDpcIsrSpike,
@@ -160,6 +161,8 @@ enum class StrId : uint16_t {
     HypPhysicalAllocStall,
     HypFramePacingJudder,
     HypUnprofiledHardwareSmi,
+    HypSystemWideBlackout,
+    HypSystemStallUnexplained,
     HypInsufficientEvidence,
     HypUnattributed,
 

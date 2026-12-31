@@ -20,6 +20,7 @@ std::string_view trigger_source_display(std::string_view raw) noexcept {
     if (raw == "KERNEL_FRAME_STALL" || raw == "Kernel Frame Stall") return "Kernel Frame Stall";
     if (raw == "DWM_GLITCH" || raw == "DWM Glitch")             return "DWM Glitch";
     if (raw == "FRAME_PACING_JUDDER" || raw == "Pacing Judder") return "Pacing Judder";
+    if (raw == "SYSTEM_STALL" || raw == "System stall")         return "System stall";
     if (raw == "NONE" || raw == "None" || raw.empty())          return "None";
     return raw;
 }
@@ -40,6 +41,8 @@ std::string_view hypothesis_display(std::string_view raw) noexcept {
     if (raw == "physical_memory_allocation_latency") return "Contiguous Physical Memory Allocation Stall";
     if (raw == "frame_pacing_judder")                return "Presentation Frame Pacing Judder";
     if (raw == "unprofiled_hardware_or_smi_stall")   return "Unprofiled Hardware or Firmware SMI Stall";
+    if (raw == "system_wide_execution_blackout")     return "All CPU cores stopped";
+    if (raw == "system_stall_unexplained")           return "System stall, cause unknown";
     if (raw == "insufficient_evidence")              return "Insufficient Diagnostic Evidence";
     if (raw == "unattributed")                       return "Unattributed Anomaly";
     if (raw == "none" || raw == "None" || raw.empty()) return "None";
