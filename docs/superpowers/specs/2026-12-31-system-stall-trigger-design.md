@@ -113,9 +113,9 @@ compared: the heartbeats, and all recorded events including CPU samples ("activi
 
 | Verdict | Rule |
 |---|---|
-| `all_cores_silent` | No beat and no activity from any core |
+| `all_cores_silent` | No beat and no activity from any core, all at the same time |
 | `interrupts_running` | No beat from any core, but there was activity. Something held programs up while Windows still ran |
-| `some_cores_silent` | At least one core's heartbeat stopped, but not all |
+| `some_cores_silent` | Some cores were silent while others kept running, or cores went silent at different times |
 | `cores_active` | No core's heartbeat stopped. Only the detector was delayed |
 | `inconclusive` | See below. The reason is included |
 

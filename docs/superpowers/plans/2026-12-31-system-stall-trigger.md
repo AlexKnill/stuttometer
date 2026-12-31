@@ -156,6 +156,7 @@ struct StallInput {
     bool kernel_trace_on{true};
     LossCounts lost;                 // around the stall only
     uint64_t ring_drops{0};
+    bool events_complete{true};      // false when the wait for late events ran out
 };
 struct CoreStallInfo { bool judged{false}; bool stopped{false}; uint32_t beats{0}; uint32_t samples{0}; double longest_gap_ms{0.0}; };
 struct BusyProcess { uint32_t pid{0}; uint32_t samples{0}; double share{0.0}; };   // share: 0 to 1, of all samples in the stall
@@ -178,12 +179,12 @@ SystemStallAnalysis analyze_system_stall(const StallInput& in, const std::vector
 
 Rules, checked in this order:
 
-1. `EVENTS_LOST` if anything was lost or `ring_drops > 0`. `WINDOW_CUT_SHORT` if less than 900 ms was recorded before the stall. `KERNEL_TRACE_OFF` if `!kernel_trace_on`. `EVENTS_LATE` if no `DPC`, `ISR` or `PROFILE` record has a timestamp after the stall's end.
+1. `EVENTS_LOST` if anything was lost or `ring_drops > 0`. `WINDOW_CUT_SHORT` if less than 900 ms was recorded before the stall. `KERNEL_TRACE_OFF` if `!kernel_trace_on`. `EVENTS_LATE` if `!events_complete`, or if no `DPC`, `ISR` or `PROFILE` record has a timestamp after the stall's end.
 2. Heartbeat on: a core is judged if it is pinned and has at least 32 beats in the 1 second before the stall. Fewer than 75% judged gives `TOO_FEW_CORES`. No core stopped gives `CORES_ACTIVE`. Some but not all judged cores stopped gives `SOME_CORES_SILENT`.
-3. All judged cores stopped, or heartbeat off: if records were silent for less than the gap minus 20 ms, `INTERRUPTS_RUNNING`. If samples are working, `ALL_CORES_SILENT`.
+3. All judged cores stopped, or heartbeat off: if records were silent for less than the gap minus 20 ms, `INTERRUPTS_RUNNING`. Heartbeat on: merge the beats of every core, judged or not, with all records. If that combined silence is less than the gap minus 20 ms, `SOME_CORES_SILENT`, because some core was running while others were not. If samples are working, `ALL_CORES_SILENT`.
 4. Samples not working: if one `DPC` or `ISR` record (from `qpc_timestamp - duration_us` to `qpc_timestamp`) overlaps that silence for at least its length minus 20 ms, `LONG_DRIVER_CALL`. If the longest event silence in the baseline is more than half the gap, `QUIET_BASELINE`. Otherwise `ALL_CORES_SILENT`.
 
-Samples are working when the baseline second holds at least 20 `PROFILE` records from all cores together. Silence is measured between record timestamps inside the stall, with its start and end counted as marks. `CoreStallInfo::beats` and `samples` count inside the stall.
+Samples are working when the baseline second holds at least 20 `PROFILE` records from all cores together. The baseline is measured from the later of one second before the stall and the start of recording. Silence is measured between record timestamps inside the stall, with its start and end counted as marks. `CoreStallInfo::beats` and `samples` count inside the stall.
 
 `busiest` groups the `PROFILE` records inside the stall by `pid`. Records with pid 0 or 0xFFFFFFFF count towards the total but are never listed. Programs under 10% of the total are left out. The most samples come first, and the lower pid wins a tie.
 
@@ -198,6 +199,9 @@ Samples are working when the baseline second holds at least 20 `PROFILE` records
 | Everything stops, and one DPC of 190,000 us ends just after the stall | `ALL_CORES_SILENT` |
 | Everything stops 15 ms after the stall starts | `ALL_CORES_SILENT` |
 | All beats stop, events continue | `INTERRUPTS_RUNNING` |
+| 188 ms stall, no records inside it, 3 of 12 cores unpinned but beating every 15 ms throughout | `SOME_CORES_SILENT` |
+| 50 ms stall, no records inside it, half the cores beat at 3 and 19 ms, the other half at 31 and 46 ms | `SOME_CORES_SILENT` |
+| Everything stops, `events_complete` is false | `INCONCLUSIVE`, `EVENTS_LATE` |
 | One core's beats stop, events continue | `SOME_CORES_SILENT`, only that core has `stopped` |
 | Nothing stops | `CORES_ACTIVE` |
 | No samples at all; all stop, and one DPC of 190,000 us ends just after the stall | `INCONCLUSIVE`, `LONG_DRIVER_CALL` |
@@ -275,7 +279,7 @@ public:
   - **Same freeze, audio first:** after `on_audio_glitch` is taken, `on_system_stall` returns false and `suppressed_trigger_count()` does not change. After the audio report completes and the cooldown ends, the same stall returns true.
   - `ALL_CORES_SILENT`: the first diagnosis is `system_wide_execution_blackout`, even when the window also holds a 4.5 ms DPC, and its summary is exactly `All CPU cores stopped at once. A firmware interrupt (SMI) or hypervisor stall is likely.`
   - Every other verdict: no diagnosis is `system_wide_execution_blackout` or `unprofiled_hardware_or_smi_stall`. With no other evidence the first diagnosis is `system_stall_unexplained`.
-  - JSON: `schema_version == "1.7"`. `system_stall` has `gap_ms`, `start_qpc`, `end_qpc`, `verdict`, `reason`, `heartbeat_on`, `samples_working`, `beat_silence_ms`, `event_silence_ms`, `baseline_event_silence_ms`, and `cores[]` with `core`, `judged`, `stopped`, `beats`, `samples`, `longest_gap_ms`. Other triggers have no `system_stall` key.
+  - JSON: `schema_version == "1.7"`. `system_stall` has `gap_ms`, `start_qpc`, `end_qpc`, `verdict`, `reason`, `heartbeat_on`, `samples_working`, `beat_silence_ms`, `event_silence_ms`, `baseline_event_silence_ms`, and `cores[]` with `core`, `judged`, `stopped`, `beats`, `samples`, `longest_gap_ms`. `beat_silence_ms` is null when the heartbeat was off or no core was judged. `event_silence_ms` and `baseline_event_silence_ms` are null for the reasons `kernel_trace_off` and `events_late`. Other triggers have no `system_stall` key.
   - `busiest[]` in the same section has `pid`, `process`, `samples`, `share_pct`. With redaction on, the pid is remapped and the name is handled as the evidence list handles `pid` and process names.
   - `interrupts_running` with a program at 60%: the summary ends with ` Most active program: NAME (60% of CPU samples).` At 24% it has no such sentence.
 - [ ] **Step 2: Push. Expected:** compile error, `on_system_stall` is not a member.
@@ -309,7 +313,7 @@ public:
 ```cpp
 void offer_next_stall(SystemStallQueue& queue, TriggerEngine& engine) noexcept;  // pops only if taken
 SystemStallAnalysis analyze_captured_stall(const TriggerInfo& t, uint64_t from_qpc, uint64_t qpc_freq,
-                                           const SystemStallMonitor& monitor, bool kernel_trace_on, LossCounts lost,
+                                           const SystemStallMonitor& monitor, bool kernel_trace_on, bool events_complete, LossCounts lost,
                                            uint64_t ring_drops, const std::vector<EtwEventRecord>& events);
 ```
 
@@ -321,7 +325,7 @@ SystemStallAnalysis analyze_captured_stall(const TriggerInfo& t, uint64_t from_q
   - Create the monitor after capture starts, and stop it before capture ends.
   - Every 2 seconds call `refresh_loss_counts()` and record the result in `LossHistory`.
   - Call `offer_next_stall` just before `poll_state`. In the GUI, hold `trigger_engine_mutex_` as that code already does.
-  - For `SYSTEM_STALL` reports: take the snapshot with a wait limit of 1,000 ms for late events (new last parameter of `capture_trigger_snapshot`, default `POST_TRIGGER_DRAIN_BUDGET_MS`), call `refresh_loss_counts()`, work out the loss since `from_qpc`, analyze, and pass the result in `CorrelateOptions`. Set `.window_pre_ms` to the real window length. Other triggers keep their current loss figures.
+  - For `SYSTEM_STALL` reports: take the snapshot with a wait limit of 1,000 ms for late events (new last parameter of `capture_trigger_snapshot`, default `POST_TRIGGER_DRAIN_BUDGET_MS`), set `events_complete` only if the kernel consumer's own watermark (not the lower of kernel and user) passed the window end before the wait ran out, call `refresh_loss_counts()`, work out the loss since `from_qpc`, analyze, and pass the result in `CorrelateOptions`. Set `.window_pre_ms` to the real window length. Other triggers keep their current loss figures.
   - At the end of a session, log the overflow and too-long counts if either is above zero.
 - [ ] **Step 4: Push. Expected:** CI passes.
 - [ ] **Step 5: Commit** as `feat: detect system stalls while capturing`.
