@@ -136,6 +136,15 @@ target_link_libraries(stuttometer
 target_compile_features(stuttometer PRIVATE cxx_std_20)
 stuttometer_apply_warnings(stuttometer)
 
+# Throwaway measurement tool (spike branch only)
+add_executable(stall_probe tools/stall_probe.cpp)
+target_link_libraries(stall_probe PRIVATE stuttometer_core advapi32)
+target_compile_features(stall_probe PRIVATE cxx_std_20)
+stuttometer_apply_warnings(stall_probe)
+if(MSVC)
+  target_link_options(stall_probe PRIVATE "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
+endif()
+
 # ------------------------------------------------------------------------------
 # GUI Executable: stuttometer_gui (Native Win32 Subsystem)
 # ------------------------------------------------------------------------------
