@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [ main, system-stall-trigger ]
+    branches: [ main, system-stall-trigger, stall-wip ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
