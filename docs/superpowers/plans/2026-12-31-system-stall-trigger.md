@@ -8,7 +8,7 @@
 
 **Tech Stack:** C++20, MSVC with `/W4 /WX`, CMake, CTest, nlohmann/json, CLI11, Win32, GitHub Actions.
 
-**Spec:** `docs/superpowers/specs/2026-12-31-system-stall-trigger-design.md` (revision 2)
+**Spec:** `docs/superpowers/specs/2026-12-31-system-stall-trigger-design.md` (revision 3)
 
 ## Global Constraints
 
@@ -38,7 +38,7 @@ Release), and the final commit of each task must pass on `system-stall-trigger` 
 
 ## Review Focus
 
-1. **One very long driver call.** A DPC or ISR is logged only when it ends, so 188 ms inside one looks like silence. A real freeze that lands during a driver call looks the same. Neither may be reported as certain. (Task 3)
+1. **One very long driver call.** A DPC or ISR is logged only when it ends, so 188 ms inside one looks like silence. With samples it must be `interrupts_running`. Without them it must be `inconclusive`. (Task 3)
 2. **The PC sleeps or resumes.** No report, even if the detector wakes before Windows says it resumed. (Task 2)
 3. **An audio glitch from the same freeze fires first.** The stall must still be reported afterwards. (Task 5)
 4. **Events arrive or are counted late.** Events still on their way look like silence, and the kernel's lost count refreshes only every 1.6 seconds. Neither may lead to `all_cores_silent`. (Tasks 3, 5 and 6)
@@ -157,15 +157,16 @@ struct StallInput {
     LossCounts lost;                 // around the stall only
     uint64_t ring_drops{0};
 };
-struct CoreStallInfo { bool judged{false}; bool stopped{false}; uint32_t beats{0}; double longest_gap_ms{0.0}; };
+struct CoreStallInfo { bool judged{false}; bool stopped{false}; uint32_t beats{0}; uint32_t samples{0}; double longest_gap_ms{0.0}; };
 struct SystemStallAnalysis {
     SystemStall stall;
     double gap_ms{0.0};
     StallVerdict verdict{StallVerdict::INCONCLUSIVE};
     StallReason reason{StallReason::NONE};
     bool heartbeat_on{true};
+    bool samples_working{false};
     double beat_silence_ms{0.0};     // longest time in the stall with no beat from any judged core
-    double event_silence_ms{0.0};    // the same for Windows events
+    double event_silence_ms{0.0};    // the same for all records, samples included
     double baseline_event_silence_ms{0.0};
     std::vector<CoreStallInfo> cores;
 };
@@ -175,25 +176,30 @@ SystemStallAnalysis analyze_system_stall(const StallInput& in, const std::vector
 
 Rules, checked in this order:
 
-1. `EVENTS_LOST` if anything was lost or `ring_drops > 0`. `WINDOW_CUT_SHORT` if less than 900 ms was recorded before the stall. `KERNEL_TRACE_OFF` if `!kernel_trace_on`. `EVENTS_LATE` if no `DPC` or `ISR` record has a timestamp after the stall's end.
+1. `EVENTS_LOST` if anything was lost or `ring_drops > 0`. `WINDOW_CUT_SHORT` if less than 900 ms was recorded before the stall. `KERNEL_TRACE_OFF` if `!kernel_trace_on`. `EVENTS_LATE` if no `DPC`, `ISR` or `PROFILE` record has a timestamp after the stall's end.
 2. Heartbeat on: a core is judged if it is pinned and has at least 32 beats in the 1 second before the stall. Fewer than 75% judged gives `TOO_FEW_CORES`. No core stopped gives `CORES_ACTIVE`. Some but not all judged cores stopped gives `SOME_CORES_SILENT`.
-3. All judged cores stopped, or heartbeat off: if events were silent for less than the gap minus 20 ms, `INTERRUPTS_RUNNING`. If one `DPC` or `ISR` record covers that whole silence (from `qpc_timestamp - duration_us` to `qpc_timestamp`), `LONG_DRIVER_CALL`. If the longest event silence in the baseline is more than half the gap, `QUIET_BASELINE`. Otherwise `ALL_CORES_SILENT`.
+3. All judged cores stopped, or heartbeat off: if records were silent for less than the gap minus 20 ms, `INTERRUPTS_RUNNING`. If samples are working, `ALL_CORES_SILENT`.
+4. Samples not working: if one `DPC` or `ISR` record covers that whole silence (from `qpc_timestamp - duration_us` to `qpc_timestamp`), `LONG_DRIVER_CALL`. If the longest event silence in the baseline is more than half the gap, `QUIET_BASELINE`. Otherwise `ALL_CORES_SILENT`.
 
-Silence is measured between record timestamps inside the stall, with its start and end counted as marks.
+Samples are working when the baseline second holds at least 20 `PROFILE` records from all cores together. Silence is measured between record timestamps inside the stall, with its start and end counted as marks. `CoreStallInfo::beats` and `samples` count inside the stall.
 
-- [ ] **Step 1: Write the failing tests.** A helper builds 12 cores beating every 15.6 ms and events every 6 ms for 1 second, then a 188 ms stall. One test each:
+- [ ] **Step 1: Write the failing tests.** A helper builds 12 cores beating every 15.6 ms, DPC events every 6 ms and 300 samples a second, for 1 second before and after a 188 ms stall. "Everything stops" means beats, events and samples. One test each:
 
 | Case | Expected |
 |---|---|
-| All beats and events stop | `ALL_CORES_SILENT` |
-| All beats stop 15 ms after the stall starts, events stop | `ALL_CORES_SILENT` |
+| Everything stops | `ALL_CORES_SILENT` |
+| Everything stops, and the baseline has a 450 ms event and sample silence (screen off) | `ALL_CORES_SILENT` |
+| All beats and events stop, every core sends a sample each 1 ms | `INTERRUPTS_RUNNING` |
+| All beats and events stop, one core sends a sample each 1 ms | `INTERRUPTS_RUNNING` |
+| Everything stops, and one DPC of 190,000 us ends just after the stall | `ALL_CORES_SILENT` |
+| Everything stops 15 ms after the stall starts | `ALL_CORES_SILENT` |
 | All beats stop, events continue | `INTERRUPTS_RUNNING` |
 | One core's beats stop, events continue | `SOME_CORES_SILENT`, only that core has `stopped` |
 | Nothing stops | `CORES_ACTIVE` |
-| All stop, and one DPC of 190,000 us ends just after the stall | `INCONCLUSIVE`, `LONG_DRIVER_CALL` |
-| The same with a disk event of 190,000 us | `ALL_CORES_SILENT` |
-| All stop, and no DPC or ISR was recorded after the stall | `INCONCLUSIVE`, `EVENTS_LATE` |
-| All stop, but the baseline has a 100 ms event silence | `INCONCLUSIVE`, `QUIET_BASELINE` |
+| No samples at all; all stop, and one DPC of 190,000 us ends just after the stall | `INCONCLUSIVE`, `LONG_DRIVER_CALL` |
+| No samples at all; the same with a disk event of 190,000 us | `ALL_CORES_SILENT` |
+| Everything stops, and nothing was recorded after the stall | `INCONCLUSIVE`, `EVENTS_LATE` |
+| No samples at all; all stop, but the baseline has a 100 ms event silence | `INCONCLUSIVE`, `QUIET_BASELINE` |
 | One lost event; one lost buffer; one ring drop | `INCONCLUSIVE`, `EVENTS_LOST` |
 | Recording began 500 ms before the stall | `INCONCLUSIVE`, `WINDOW_CUT_SHORT` |
 | Kernel trace off | `INCONCLUSIVE`, `KERNEL_TRACE_OFF` |
@@ -239,7 +245,7 @@ public:
 - [ ] **Step 3: Implement.**
   - Every thread loops on `Sleep(1)` at `THREAD_PRIORITY_TIME_CRITICAL`. The detector is not tied to a core.
   - Heartbeat threads are pinned with `SetThreadGroupAffinity`, walking the processor groups as `pin_current_thread` does in `tools/stall_probe.cpp` on `spike/cpu-samples`.
-  - Each core has a fixed ring of 8,192 `std::atomic<uint64_t>` and an atomic write position. That covers over 8 seconds even at 1,000 beats a second, more than the longest capture window.
+  - Each core has a fixed ring of 16,384 `std::atomic<uint64_t>` and an atomic write position. That covers 16 seconds even at 1,000 beats a second, twice the longest capture window plus the wait for late events.
   - `PowerRegisterSuspendResumeNotification` with a callback feeds the gate: `PBT_APMSUSPEND` calls `on_suspend`, `PBT_APMRESUMEAUTOMATIC` and `PBT_APMRESUMESUSPEND` call `on_resume`. Unregister before the threads stop.
   - Threads allocate nothing after they start.
 - [ ] **Step 4: Push. Expected:** CI passes.
@@ -255,16 +261,16 @@ public:
 - Produces: last field of `CorrelateOptions`, `const SystemStallAnalysis* system_stall{nullptr}`, and `std::optional<SystemStallAnalysis> DiagnosticReport::system_stall`.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `on_system_stall` with a 188 ms stall on an armed engine returns true. Its report has `source == SYSTEM_STALL`, `duration_ms` 188, `trigger_timestamp_qpc == end_qpc`, `target_pid == 0`, a window start of `end - 1,188 ms` and a window end of `end + 250 ms`. A 5,000 ms stall gives a window start of `end - 6,000 ms`.
+  - `on_system_stall` with a 188 ms stall on an armed engine returns true. Its report has `source == SYSTEM_STALL`, `duration_ms` 188, `trigger_timestamp_qpc == end_qpc`, `target_pid == 0`, a window start of `end - 1,188 ms` and a window end of `end + 1,000 ms`. A 5,000 ms stall gives a window start of `end - 6,000 ms`.
   - It is accepted when a target process is set and `min_report_severity` is `DANGER`.
   - **Same freeze, audio first:** after `on_audio_glitch` is taken, `on_system_stall` returns false and `suppressed_trigger_count()` does not change. After the audio report completes and the cooldown ends, the same stall returns true.
   - `ALL_CORES_SILENT`: the first diagnosis is `system_wide_execution_blackout`, even when the window also holds a 4.5 ms DPC, and its summary is exactly `All CPU cores stopped at once. A firmware interrupt (SMI) or hypervisor stall is likely.`
   - Every other verdict: no diagnosis is `system_wide_execution_blackout` or `unprofiled_hardware_or_smi_stall`. With no other evidence the first diagnosis is `system_stall_unexplained`.
-  - JSON: `schema_version == "1.7"`. `system_stall` has `gap_ms`, `start_qpc`, `end_qpc`, `verdict`, `reason`, `heartbeat_on`, `beat_silence_ms`, `event_silence_ms`, `baseline_event_silence_ms`, and `cores[]` with `core`, `judged`, `stopped`, `beats`, `longest_gap_ms`. Other triggers have no `system_stall` key.
+  - JSON: `schema_version == "1.7"`. `system_stall` has `gap_ms`, `start_qpc`, `end_qpc`, `verdict`, `reason`, `heartbeat_on`, `samples_working`, `beat_silence_ms`, `event_silence_ms`, `baseline_event_silence_ms`, and `cores[]` with `core`, `judged`, `stopped`, `beats`, `samples`, `longest_gap_ms`. Other triggers have no `system_stall` key.
 - [ ] **Step 2: Push. Expected:** compile error, `on_system_stall` is not a member.
 - [ ] **Step 3: Implement.**
   - `on_system_stall` returns false when the state is not `ARMED`, before `initiate_trigger_atomic`, so waiting does not inflate the suppressed count.
-  - `poll_state` uses a pre-window of `min(gap + 1,000 ms, 6,000 ms)` for this source, and its post-window is the larger of the setting and 250 ms, so a quiet PC has time to record something after the stall.
+  - `poll_state` uses a pre-window of `min(gap + 1,000 ms, 6,000 ms)` for this source, and its post-window is the larger of the setting and 1,000 ms. With the screen off, a healthy PC can record nothing for 500 ms.
   - The blackout hypothesis has confidence 0.95, is tagged `EXTERNAL_CONTENTION`, and is placed before the others so it wins ties. If another hypothesis scores higher, raise the blackout to that score.
   - The existing SMI fallback is skipped for this source. `system_stall_unexplained` has confidence 0.30 and these summaries:
 
@@ -297,6 +303,7 @@ SystemStallAnalysis analyze_captured_stall(const TriggerInfo& t, uint64_t from_q
 - [ ] **Step 1: Write the failing tests:** `offer_next_stall` leaves the stall queued while the engine is busy and removes it once taken. With two queued, one call takes only the first. `analyze_captured_stall` rebuilds the start as end minus duration, to within 1 microsecond.
 - [ ] **Step 2: Push. Expected:** compile error, `offer_next_stall` is not declared.
 - [ ] **Step 3: Implement in both loops:**
+  - Set `etw_config.enable_kernel_profile` when the monitor will run with the heartbeat on. Nothing else turns samples on.
   - Create the monitor after capture starts, and stop it before capture ends.
   - Every 2 seconds call `refresh_loss_counts()` and record the result in `LossHistory`.
   - Call `offer_next_stall` just before `poll_state`. In the GUI, hold `trigger_engine_mutex_` as that code already does.
@@ -315,7 +322,7 @@ SystemStallAnalysis analyze_captured_stall(const TriggerInfo& t, uint64_t from_q
 
 - [ ] **Step 1: Write the failing tests:** both default to true. False survives saving and loading. A settings file without the keys loads as true. Each `--no-` flag sets only its own value. A flag beats the settings file.
 - [ ] **Step 2: Push. Expected:** compile error, the fields do not exist.
-- [ ] **Step 3: Implement.** Copy every place `enable_transition_salience` appears in these files, including the "reset to defaults" button, which sets both back to on. Labels: `Detect system stalls` and `Use core heartbeat`. The second is greyed out when the first is off. With detection off, no monitor is created.
+- [ ] **Step 3: Implement.** Copy every place `enable_transition_salience` appears in these files, including the "reset to defaults" button, which sets both back to on. Labels: `Detect system stalls` and `Use core heartbeat and CPU samples`. The second is greyed out when the first is off. With detection off, no monitor is created and samples stay off.
 - [ ] **Step 4: Push. Expected:** CI passes.
 - [ ] **Step 5: Commit** as `feat: add switches for stall detection and the heartbeat`.
 
@@ -349,11 +356,11 @@ SystemStallAnalysis analyze_captured_stall(const TriggerInfo& t, uint64_t from_q
 
 No code. Uses the app from the last CI run. The results go in this file.
 
-- [ ] The screen-off test (`stall_probe.exe`, option 3) shows no all-core stops. If the longest event silence is over 25 ms, stop and revisit the baseline rule, because a 50 ms stall would then be `inconclusive`.
 - [ ] Microsoft Defender accepts the download. If not, report the file to Microsoft as a false positive and wait for the answer.
 - [ ] `stuttometer.exe --self-check` is clean.
 - [ ] With no settings file, the app starts with auto-save on, pointing to `Stuttometer Reports` on the Desktop. Both new checkboxes are ticked and the Settings window looks right.
 - [ ] **False alarm:** suspend the app for 1 second from Resource Monitor. It reports one system stall with verdict `interrupts_running`.
 - [ ] **Auto-save:** suspend it again, then end it from Task Manager. The report is in the `.jsonl` file.
-- [ ] **Quiet run:** 1 hour at idle gives no system stall reports. CPU use with stall detection on is less than 1 point higher than with `--no-system-stall`.
+- [ ] **Screen off:** repeat the false alarm check with the screen off. The verdict is the same and `samples_working` is true.
+- [ ] **Quiet run:** 1 hour at idle gives no system stall reports. CPU use with stall detection on is less than 1 point higher than with `--no-system-stall`, at idle and in the heaviest game available.
 - [ ] If possible, repeat the quiet run with Memory Integrity on.
