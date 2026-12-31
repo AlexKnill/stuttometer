@@ -253,7 +253,7 @@ public:
   - Every thread loops on `Sleep(1)` at `THREAD_PRIORITY_TIME_CRITICAL`. The detector is not tied to a core.
   - Heartbeat threads are pinned with `SetThreadGroupAffinity`, walking the processor groups as `pin_current_thread` does in `tools/stall_probe.cpp` on `spike/cpu-samples`.
   - Each core has a fixed ring of 16,384 `std::atomic<uint64_t>` and an atomic write position. That covers 16 seconds even at 1,000 beats a second, twice the longest capture window plus the wait for late events.
-  - `PowerRegisterSuspendResumeNotification` with a callback feeds the gate: `PBT_APMSUSPEND` calls `on_suspend`, `PBT_APMRESUMEAUTOMATIC` and `PBT_APMRESUMESUSPEND` call `on_resume`. Unregister before the threads stop.
+  - `PowerRegisterSuspendResumeNotification` with a callback feeds the gate: `PBT_APMSUSPEND` calls `on_suspend`, `PBT_APMRESUMEAUTOMATIC` calls `on_resume`. Ignore `PBT_APMRESUMESUSPEND`: Windows sends it later, on the first user input, and it would hide real stalls. Unregister before the threads stop.
   - Threads allocate nothing after they start.
 - [ ] **Step 4: Push. Expected:** CI passes.
 - [ ] **Step 5: Commit** as `feat: add the stall detector and per-core heartbeat threads`.
@@ -315,6 +315,7 @@ SystemStallAnalysis analyze_captured_stall(const TriggerInfo& t, uint64_t from_q
 - [ ] **Step 2: Push. Expected:** compile error, `offer_next_stall` is not declared.
 - [ ] **Step 3: Implement.** The sampled-profile handler sets `rec.tid` from the payload and `rec.pid` with `normalize_and_resolve_pid(0, tid, tid_to_pid_)`, because the event header does not reliably hold the sampled thread. Thread ID 0 is the idle thread and gives pid 0. Then, in both loops:
   - Set `etw_config.enable_kernel_profile` when the monitor will run with the heartbeat on. Nothing else turns samples on. Leave it off when `enable_kernel_dpc` is false (the minimal tier): kernel tracing is off there, and thread IDs would go stale.
+  - Record a first `LossHistory` sample before starting the monitor, so losses during an early stall count.
   - Create the monitor after capture starts, and stop it before capture ends.
   - Every 2 seconds call `refresh_loss_counts()` and record the result in `LossHistory`.
   - Call `offer_next_stall` just before `poll_state`. In the GUI, hold `trigger_engine_mutex_` as that code already does.
