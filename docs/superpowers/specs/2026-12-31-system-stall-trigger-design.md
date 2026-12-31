@@ -30,7 +30,7 @@ Each freeze is written to that file as it happens, so nothing is lost if the PC 
 ## Non-goals for this version
 
 - Telling firmware from hypervisor. If every core stops, both look the same from inside Windows.
-- Threshold fields in Settings, new translations, session statistics.
+- Threshold fields in Settings, session statistics.
 
 ## What would make it a failure
 
@@ -102,7 +102,6 @@ real captures.
 - Reports gain a `system_stall` section: gap, start and end time, verdict, reason, common silence, and per core the
   baseline rate, event count and longest silence. The report schema goes from 1.6 to 1.7.
 - Stalls are left out of the session's stutter counts for now, so they do not distort frame statistics.
-- New labels use the English text in all three languages for now, because the app will not compile with empty ones.
 - The capture window for this trigger is the gap plus 1 second, up to 6 seconds.
 
 ### Running overnight
