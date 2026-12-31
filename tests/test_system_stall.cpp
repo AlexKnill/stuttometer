@@ -431,10 +431,20 @@ static void test_verdict_without_samples() {
     s.events.back().category = static_cast<uint16_t>(EventCategory::DISK);
     STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
 
-    // The call must cover the silence from its first tick.
-    s.events.back() = record(EventCategory::DPC, kEnd + kMs, 0, 189'000);  // begins at the start
+    // A call that starts 1 ms into the stall and ends with it.
+    s = everything_stops();
+    remove_samples(s);
+    s.events.push_back(record(EventCategory::DPC, kEnd, 0, 187'000));
     STUTTO_ASSERT(inconclusive(s, StallReason::LONG_DRIVER_CALL));
-    s.events.back().duration_us = 188'999;
+
+    // A 100 ms call explains too little of the silence.
+    s.events.back() = record(EventCategory::DPC, kEnd + kMs, 0, 100'000);
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
+
+    // The overlap must be the silence minus 20 ms: here the call starts 20 ms into the stall.
+    s.events.back() = record(EventCategory::DPC, kEnd + kMs, 0, 169'000);
+    STUTTO_ASSERT(inconclusive(s, StallReason::LONG_DRIVER_CALL));
+    s.events.back().duration_us = 168'999;
     STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
 
     s = everything_stops();

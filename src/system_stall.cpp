@@ -37,12 +37,15 @@ bool is_driver_call(const EtwEventRecord& r) noexcept {
     return is_category(r, EventCategory::DPC) || is_category(r, EventCategory::ISR);
 }
 
-// True when one DPC or ISR ran for all of `silence`. A record is written when its call ends.
-bool driver_call_covers(const std::vector<EtwEventRecord>& events, Span silence, uint64_t qpc_freq) noexcept {
+// True when one DPC or ISR ran during `silence`, all but `slack` of it. A record is written when its call ends.
+bool driver_call_covers(const std::vector<EtwEventRecord>& events, Span silence, uint64_t slack,
+                        uint64_t qpc_freq) noexcept {
     return std::any_of(events.begin(), events.end(), [&](const EtwEventRecord& r) {
+        if (!is_driver_call(r)) return false;
         const uint64_t ticks = (static_cast<uint64_t>(r.duration_us) * qpc_freq + 999'999) / 1'000'000;
-        return is_driver_call(r) && r.qpc_timestamp >= silence.to &&
-               saturating_sub(r.qpc_timestamp, ticks) <= silence.from;
+        const uint64_t from = std::max(saturating_sub(r.qpc_timestamp, ticks), silence.from);
+        const uint64_t overlap = saturating_sub(std::min(r.qpc_timestamp, silence.to), from);
+        return overlap + slack >= silence.length();
     });
 }
 
@@ -293,7 +296,7 @@ SystemStallAnalysis analyze_system_stall(const StallInput& in, const std::vector
     if (result.samples_working) return conclude(StallVerdict::ALL_CORES_SILENT);
 
     // Without samples, silence is weaker evidence.
-    if (driver_call_covers(events, event_silence, in.qpc_freq)) return inconclusive(StallReason::LONG_DRIVER_CALL);
+    if (driver_call_covers(events, event_silence, slack, in.qpc_freq)) return inconclusive(StallReason::LONG_DRIVER_CALL);
     if (baseline_silence * 2 > gap) return inconclusive(StallReason::QUIET_BASELINE);
     return conclude(StallVerdict::ALL_CORES_SILENT);
 }
