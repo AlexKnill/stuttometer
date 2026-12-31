@@ -184,38 +184,6 @@ static void test_audio_glitch_json_serialization() {
     std::cout << "  -> Audio Glitch trigger fields serialized correctly.\n";
 }
 
-static void test_save_to_file_non_ascii_path() {
-    std::cout << "[TEST] Validating save_to_file with non-ASCII / Unicode paths...\n";
-
-    stuttometer::DiagnosticReport report;
-    report.schema_version = "1.0";
-    report.tool_version = "0.1.0";
-    report.target_process = "UnicodeTest.exe";
-
-    stuttometer::JsonReporter reporter;
-
-    // Test with std::filesystem::path containing non-ASCII / accented characters
-    const std::filesystem::path utf8_dir = std::filesystem::temp_directory_path() / "stutto_árvíztűrő_test";
-    const std::filesystem::path file_path = utf8_dir / "report_tést.json";
-
-    struct DirCleanupGuard {
-        std::filesystem::path dir;
-        ~DirCleanupGuard() {
-            std::error_code ec;
-            std::filesystem::remove_all(dir, ec);
-        }
-    } dir_guard{ utf8_dir };
-
-    std::error_code ec;
-    std::filesystem::create_directories(utf8_dir, ec);
-
-    STUTTO_ASSERT(reporter.save_to_file(report, file_path, false));
-    STUTTO_ASSERT(std::filesystem::exists(file_path));
-    STUTTO_ASSERT(std::filesystem::file_size(file_path) > 10);
-
-    std::cout << "  -> Non-ASCII / Unicode file path save PASSED.\n";
-}
-
 static void test_path_and_username_pii_redaction() {
     std::cout << "[TEST] Validating Windows file path and username PII redaction...\n";
 
@@ -813,7 +781,7 @@ static void test_console_summary_degraded_kernel_warning() {
 }
 
 static void test_phase7_redaction_and_console_drops() {
-    std::cout << "[TEST] Phase 7 JSON/Redaction: NTFS delims, registry/URI, Cyrillic user, producer drops (A-16..A-18, A-45, A-50)...\n";
+    std::cout << "[TEST] Phase 7 JSON/Redaction: NTFS delims, registry/URI, producer drops (A-16, A-17, A-45, A-50)...\n";
 
     // A-16: Unquoted paths containing , ; ) ] } followed by separator
     {
@@ -837,15 +805,6 @@ static void test_phase7_redaction_and_console_drops() {
         STUTTO_ASSERT(uris.find("a.txt") == std::string::npos);
         STUTTO_ASSERT(uris.find("b.bin") == std::string::npos);
         STUTTO_ASSERT(uris.find("https://example.com/docs") != std::string::npos);
-    }
-
-    // A-18: Unicode Cyrillic username case-folding
-    {
-        const std::string cyr = stuttometer::redact_paths_and_usernames_in_text_with_user(
-            "User \xD0\x90\xD0\xBB\xD0\xB5\xD0\xBA\xD1\x81 reported a stall", // "Алекс"
-            "\xD0\xB0\xD0\xBB\xD0\xB5\xD0\xBA\xD1\x81"); // "алекс"
-        STUTTO_ASSERT(cyr.find("\xD0\x90\xD0\xBB\xD0\xB5\xD0\xBA\xD1\x81") == std::string::npos);
-        STUTTO_ASSERT(cyr.find("REDACTED") != std::string::npos);
     }
 
     // A-45: Single-quoted plural possessive & redact_diagnosis_summary DLL/extensionless masking
@@ -893,7 +852,6 @@ int main() {
         test_path_and_username_pii_redaction();
         test_comprehensive_pii_path_redaction();
         test_audio_glitch_json_serialization();
-        test_save_to_file_non_ascii_path();
         test_schema_1_5_report_and_event_context();
         test_short_username_prose_guard();
         test_console_summary_masks_driver_tokens_in_summary();

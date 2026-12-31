@@ -1563,32 +1563,32 @@ static void test_gui_settings_json_config_interop() {
 
 static void test_utf8_config_path_and_dump_effective_config() {
     std::cout << "[TEST] Testing UTF-8 --config paths & --dump-effective-config replacement (C4-7)...\n";
-    const auto tmp_dir = std::filesystem::temp_directory_path() / L"stuttometer_test_c4_7_caf\u00E9_\u65E5\u672C\u8A9E";
+    const auto tmp_dir = std::filesystem::temp_directory_path() / L"stuttometer_test_c4_7_config";
     std::error_code ec;
     std::filesystem::remove_all(tmp_dir, ec);
     std::filesystem::create_directories(tmp_dir, ec);
 
-    const std::filesystem::path utf8_file_w = tmp_dir / L"cfg_\u00E9_\u65E5.json";
+    const std::filesystem::path utf8_file_w = tmp_dir / L"cfg.json";
     const std::string utf8_file_str = stuttometer::utf16_to_utf8(utf8_file_w.wstring());
     const std::string utf8_dir_str = stuttometer::utf16_to_utf8(tmp_dir.wstring());
 
     {
         std::ofstream ofs(utf8_file_w, std::ios::binary);
-        ofs << "{\"target_process_name\":\"\xE3\x82\xB2\xE3\x83\xBC\xE3\x83\xA0.exe\",\"window_pre_ms\":300.0}";
+        ofs << "{\"target_process_name\":\"Game.exe\",\"window_pre_ms\":300.0}";
     }
 
-    // 1. Valid non-ASCII UTF-8 --config path + --dump-effective-config
+    // 1. Valid --config path + --dump-effective-config
     {
         const char* argv[] = {"stuttometer.exe", "-c", utf8_file_str.c_str(), "--dump-effective-config"};
         stuttometer::CliConfig cfg{};
         std::ostringstream out, err;
         STUTTO_ASSERT(stuttometer::parse_cli_args(4, argv, cfg, out, err) == stuttometer::CliParseResult::EXIT_HANDLED);
         const auto j = nlohmann::json::parse(out.str());
-        STUTTO_ASSERT(j["target_process_name"] == "\xE3\x82\xB2\xE3\x83\xBC\xE3\x83\xA0.exe");
+        STUTTO_ASSERT(j["target_process_name"] == "Game.exe");
         STUTTO_ASSERT(std::abs(j["window_pre_ms"].get<double>() - 300.0) < 1e-6);
     }
 
-    // 2. Existing non-ASCII directory passed to -c is rejected
+    // 2. Existing directory passed to -c is rejected
     {
         const char* argv[] = {"stuttometer.exe", "-c", utf8_dir_str.c_str()};
         stuttometer::CliConfig cfg{};

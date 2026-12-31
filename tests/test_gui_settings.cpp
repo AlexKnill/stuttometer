@@ -1152,7 +1152,7 @@ static void test_phase3_gui_config_hardening_and_v6_fields() {
         // A leftover ui_language key from older versions is ignored; absent prewarm_etw_sessions defaults to true
         nlohmann::json j_invalid = {
             {"settings_version", CURRENT_SETTINGS_VERSION},
-            {"ui_language", "zh-CN"}
+            {"ui_language", "en"}
         };
         GuiConfig out_inv;
         out_inv.prewarm_etw_sessions = false;

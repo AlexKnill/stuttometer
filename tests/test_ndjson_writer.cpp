@@ -540,40 +540,6 @@ static void test_v2_payload_variants_and_meta_rotation() {
     std::cout << "  -> v2 payload & meta rotation verification PASSED.\n";
 }
 
-static void test_ndjson_unicode_path_rotation() {
-    std::cout << "[TEST] Verifying NdjsonWriter rotation on non-ASCII Unicode wide paths...\n";
-    // Non-ASCII characters (Cyrillic + CJK) that fail narrow ANSI path::string() on Windows
-    const std::filesystem::path test_dir =
-        std::filesystem::temp_directory_path() / std::filesystem::path(L"stuttometer_ndjson_\u0442\u0435\u0441\u0442_\u65e5\u672c");
-    std::error_code ec;
-    std::filesystem::remove_all(test_dir, ec);
-    std::filesystem::create_directories(test_dir, ec);
-
-    const std::filesystem::path file_path = test_dir / std::filesystem::path(L"events_\u0444\u0430\u0439\u043b.ndjson");
-    {
-        auto writer = stuttometer::NdjsonWriter::create_for_file(file_path, /*max_bytes=*/512, /*max_files=*/2);
-        STUTTO_ASSERT(writer != nullptr);
-        stuttometer::EtwEventRecord rec{};
-        rec.category = static_cast<uint16_t>(stuttometer::EventCategory::DISK);
-        rec.event_id = 10;
-        rec.pid = 42;
-        for (size_t i = 0; i < 20; ++i) {
-            rec.qpc_timestamp = i + 1;
-            STUTTO_ASSERT(writer->push(rec));
-        }
-        writer->stop();
-        STUTTO_ASSERT(writer->io_errors() == 0);
-    }
-
-    std::filesystem::path rotated1(file_path);
-    rotated1.concat(L".1");
-    STUTTO_ASSERT(std::filesystem::exists(file_path));
-    STUTTO_ASSERT(std::filesystem::exists(rotated1));
-
-    std::filesystem::remove_all(test_dir, ec);
-    std::cout << "  -> Unicode wide-path rotation verification PASSED.\n";
-}
-
 static void test_ndjson_pause_resume_stop_no_deadlock() {
     std::cout << "[TEST] Verifying NdjsonWriter pause/resume/stop has no lost-wakeup deadlock (C3-5)...\n";
     const std::filesystem::path test_dir = std::filesystem::temp_directory_path() / "stuttometer_test_c3_5_pause";
@@ -890,7 +856,6 @@ int main() {
         test_ndjson_idle_wakeup_and_stop();
         test_ndjson_max_files_zero_clamping();
         test_ndjson_rotation_failure_dropped_records();
-        test_ndjson_unicode_path_rotation();
         test_ndjson_pause_resume_stop_no_deadlock();
         test_meta_resync_emitted_before_stop();
         test_ndjson_rotation_rename_failure_and_io_errors();

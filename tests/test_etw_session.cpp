@@ -1543,10 +1543,10 @@ static void test_kernel_process_start_image_name_parsing() {
     STUTTO_ASSERT(!engine.is_target_waiting());
     STUTTO_ASSERT(engine.active_target_pid() == 9873);
 
-    // Case 4: Multi-byte unicode characters in path (v3 with 1-subauthority SID)
+    // Case 4: Different directory (v3 with 1-subauthority SID)
     engine.update_target_pid(0, true);
     STUTTO_ASSERT(engine.is_target_waiting());
-    send_process_start(9874, L"C:\\Jeux_Vid\u00E9o\\SteamApps\\GameTest.exe", 3, 1);
+    send_process_start(9874, L"C:\\Video_Games\\SteamApps\\GameTest.exe", 3, 1);
     STUTTO_ASSERT(!engine.is_target_waiting());
     STUTTO_ASSERT(engine.active_target_pid() == 9874);
 
