@@ -109,7 +109,8 @@ real captures.
 
 - **Auto-save:** the app already has it, off by default. When there is no saved settings file, this build turns it on
   in one-file-per-session mode, saving to `Desktop\Stuttometer Reports`, because the app's
-  usual folder under `%LOCALAPPDATA%` is hidden from most people. Existing users' settings are untouched.
+  usual folder under `%LOCALAPPDATA%` is hidden from most people. The Desktop is looked up with
+  `SHGetKnownFolderPath(FOLDERID_Desktop)`, since OneDrive often moves it. If the lookup fails, use the app's usual folder. Existing users' settings are untouched.
 - **Sleep:** while capturing, ask Windows not to put the PC to sleep. The screen can still turn off.
 - **Switches:** two checkboxes in Settings, both on by default: "Detect system stalls" and "Use CPU samples".
 - The CLI gets the matching `--no-system-stall` and `--no-cpu-samples`.
