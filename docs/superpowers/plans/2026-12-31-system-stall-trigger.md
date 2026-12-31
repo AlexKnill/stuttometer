@@ -358,6 +358,7 @@ No code. Uses the app from the last CI run. The results go in this file.
 
 - [ ] Microsoft Defender accepts the download. If not, report the file to Microsoft as a false positive and wait for the answer.
 - [ ] `stuttometer.exe --self-check` is clean.
+- [ ] Close the app and rename `%LOCALAPPDATA%\Stuttometer\settings.json` to `settings.old.json`, if it exists. Rename it back after these checks.
 - [ ] With no settings file, the app starts with auto-save on, pointing to `Stuttometer Reports` on the Desktop. Both new checkboxes are ticked and the Settings window looks right.
 - [ ] **False alarm:** suspend the app for 1 second from Resource Monitor. It reports one system stall with verdict `interrupts_running`.
 - [ ] **Auto-save:** suspend it again, then end it from Task Manager. The report is in the `.jsonl` file.
