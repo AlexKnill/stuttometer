@@ -23,7 +23,7 @@
 - Never run `scripts/release.py` or the release workflow. Never touch `repomix.config.json` or `split_codebase.ps1`.
 - The fork is public: no names or PC details in code, commits or docs.
 
-**Changes to the usual `AGENTS.md` steps, which need the owner's yes with this plan:**
+**Changes to the usual `AGENTS.md` steps, approved by the owner on 2026-12-31. They override `AGENTS.md`:**
 
 - New tests are written with the code they cover, not in a final commit.
 - Existing tests change only where they check the schema version (`tests/test_json_schema.cpp`, `"1.6"` to `"1.7"`). Any other failing test is a bug in the new code.
@@ -278,7 +278,7 @@ public:
   - `interrupts_running` with a program at 60%: the summary ends with ` Most active program: NAME (60% of CPU samples).` At 24% it has no such sentence.
 - [ ] **Step 2: Push. Expected:** compile error, `on_system_stall` is not a member.
 - [ ] **Step 3: Implement.**
-  - Names come from `get_process_name_by_pid`, looked up in the correlator, never in the analysis code. If no name is found, use `PID 1234` in the summary. The sentence needs a share of at least 25%.
+  - Names come from `get_process_name_by_pid`, looked up in the correlator, never in the analysis code. It returns `PID_1234` when there is no name; use that as it is. Test the named case with pid 4, which is always `System`. The sentence needs a share of at least 25%.
   - `on_system_stall` returns false when the state is not `ARMED`, before `initiate_trigger_atomic`, so waiting does not inflate the suppressed count.
   - `poll_state` uses a pre-window of `min(gap + 1,000 ms, 6,000 ms)` for this source, and its post-window is the larger of the setting and 1,000 ms. With the screen off, a healthy PC can record nothing for 500 ms.
   - The blackout hypothesis has confidence 0.95, is tagged `EXTERNAL_CONTENTION`, and is placed before the others so it wins ties. If another hypothesis scores higher, raise the blackout to that score.
@@ -314,7 +314,7 @@ SystemStallAnalysis analyze_captured_stall(const TriggerInfo& t, uint64_t from_q
 - [ ] **Step 1: Write the failing tests:** `unpack_sampled_profile` reads the address at offset 0 and the thread ID at offset 8 of a 16-byte payload. An 8-byte payload gives the address and thread ID 0. Under 8 bytes, or null, returns false. `offer_next_stall` leaves the stall queued while the engine is busy and removes it once taken. With two queued, one call takes only the first. `analyze_captured_stall` rebuilds the start as end minus duration, to within 1 microsecond.
 - [ ] **Step 2: Push. Expected:** compile error, `offer_next_stall` is not declared.
 - [ ] **Step 3: Implement.** The sampled-profile handler sets `rec.tid` from the payload and `rec.pid` with `normalize_and_resolve_pid(0, tid, tid_to_pid_)`, because the event header does not reliably hold the sampled thread. Thread ID 0 is the idle thread and gives pid 0. Then, in both loops:
-  - Set `etw_config.enable_kernel_profile` when the monitor will run with the heartbeat on. Nothing else turns samples on.
+  - Set `etw_config.enable_kernel_profile` when the monitor will run with the heartbeat on. Nothing else turns samples on. Leave it off when `enable_kernel_dpc` is false (the minimal tier): kernel tracing is off there, and thread IDs would go stale.
   - Create the monitor after capture starts, and stop it before capture ends.
   - Every 2 seconds call `refresh_loss_counts()` and record the result in `LossHistory`.
   - Call `offer_next_stall` just before `poll_state`. In the GUI, hold `trigger_engine_mutex_` as that code already does.
@@ -376,4 +376,5 @@ No code. Uses the app from the last CI run. The results go in this file.
 - [ ] **Auto-save:** suspend it again, then end it from Task Manager. The report is in the `.jsonl` file.
 - [ ] **Screen off:** repeat the false alarm check with the screen off. The verdict is the same and `samples_working` is true.
 - [ ] **Quiet run:** 1 hour at idle gives no system stall reports. CPU use with stall detection on is less than 1 point higher than with `--no-system-stall`, at idle and in the heaviest game available.
+- [ ] In the heaviest game, `events_lost` and ring drops stay at 0. Session files stay small enough to send in chat (under 10 MB).
 - [ ] If possible, repeat the quiet run with Memory Integrity on.
