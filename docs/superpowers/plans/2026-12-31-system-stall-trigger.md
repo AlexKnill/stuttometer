@@ -158,6 +158,7 @@ struct StallInput {
     uint64_t ring_drops{0};
 };
 struct CoreStallInfo { bool judged{false}; bool stopped{false}; uint32_t beats{0}; uint32_t samples{0}; double longest_gap_ms{0.0}; };
+struct BusyProcess { uint32_t pid{0}; uint32_t samples{0}; double share{0.0}; };   // share: 0 to 1, of all samples in the stall
 struct SystemStallAnalysis {
     SystemStall stall;
     double gap_ms{0.0};
@@ -169,6 +170,7 @@ struct SystemStallAnalysis {
     double event_silence_ms{0.0};    // the same for all records, samples included
     double baseline_event_silence_ms{0.0};
     std::vector<CoreStallInfo> cores;
+    std::vector<BusyProcess> busiest;    // at most 2, only for INTERRUPTS_RUNNING
 };
 SystemStallAnalysis analyze_system_stall(const StallInput& in, const std::vector<CoreBeats>& cores,
                                          const std::vector<EtwEventRecord>& events);
@@ -182,6 +184,8 @@ Rules, checked in this order:
 4. Samples not working: if one `DPC` or `ISR` record covers that whole silence (from `qpc_timestamp - duration_us` to `qpc_timestamp`), `LONG_DRIVER_CALL`. If the longest event silence in the baseline is more than half the gap, `QUIET_BASELINE`. Otherwise `ALL_CORES_SILENT`.
 
 Samples are working when the baseline second holds at least 20 `PROFILE` records from all cores together. Silence is measured between record timestamps inside the stall, with its start and end counted as marks. `CoreStallInfo::beats` and `samples` count inside the stall.
+
+`busiest` groups the `PROFILE` records inside the stall by `pid`. Records with pid 0 or 0xFFFFFFFF count towards the total but are never listed. Programs under 10% of the total are left out. The most samples come first, and the lower pid wins a tie.
 
 - [ ] **Step 1: Write the failing tests.** A helper builds 12 cores beating every 15.6 ms, DPC events every 6 ms and 300 samples a second, for 1 second before and after a 188 ms stall. "Everything stops" means beats, events and samples. One test each:
 
@@ -207,6 +211,9 @@ Samples are working when the baseline second holds at least 20 `PROFILE` records
 | 3 of 12 cores not pinned, everything stops | `ALL_CORES_SILENT` |
 | Heartbeat off, events stop | `ALL_CORES_SILENT` |
 | Heartbeat off, events continue | `INTERRUPTS_RUNNING` |
+| Busy stall: pid 100 has 60% of samples, pid 200 has 25%, pid 300 has 12%, pid 0 has 3% | `INTERRUPTS_RUNNING`, `busiest` is 100 (0.60) then 200 (0.25) |
+| Busy stall: pid 100 has 9%, pid 0 has 91% | `INTERRUPTS_RUNNING`, `busiest` is empty |
+| Everything stops, one late sample from pid 100 in the last 1 ms | `ALL_CORES_SILENT`, `busiest` is empty |
 
 - [ ] **Step 2: Run locally. Expected:** compile error, `analyze_system_stall` is not declared.
 - [ ] **Step 3: Implement** the rules above.
@@ -267,8 +274,11 @@ public:
   - `ALL_CORES_SILENT`: the first diagnosis is `system_wide_execution_blackout`, even when the window also holds a 4.5 ms DPC, and its summary is exactly `All CPU cores stopped at once. A firmware interrupt (SMI) or hypervisor stall is likely.`
   - Every other verdict: no diagnosis is `system_wide_execution_blackout` or `unprofiled_hardware_or_smi_stall`. With no other evidence the first diagnosis is `system_stall_unexplained`.
   - JSON: `schema_version == "1.7"`. `system_stall` has `gap_ms`, `start_qpc`, `end_qpc`, `verdict`, `reason`, `heartbeat_on`, `samples_working`, `beat_silence_ms`, `event_silence_ms`, `baseline_event_silence_ms`, and `cores[]` with `core`, `judged`, `stopped`, `beats`, `samples`, `longest_gap_ms`. Other triggers have no `system_stall` key.
+  - `busiest[]` in the same section has `pid`, `process`, `samples`, `share_pct`. With redaction on, the pid is remapped and the name is handled as the evidence list handles `pid` and process names.
+  - `interrupts_running` with a program at 60%: the summary ends with ` Most active program: NAME (60% of CPU samples).` At 24% it has no such sentence.
 - [ ] **Step 2: Push. Expected:** compile error, `on_system_stall` is not a member.
 - [ ] **Step 3: Implement.**
+  - Names come from `get_process_name_by_pid`, looked up in the correlator, never in the analysis code. If no name is found, use `PID 1234` in the summary. The sentence needs a share of at least 25%.
   - `on_system_stall` returns false when the state is not `ARMED`, before `initiate_trigger_atomic`, so waiting does not inflate the suppressed count.
   - `poll_state` uses a pre-window of `min(gap + 1,000 ms, 6,000 ms)` for this source, and its post-window is the larger of the setting and 1,000 ms. With the screen off, a healthy PC can record nothing for 500 ms.
   - The blackout hypothesis has confidence 0.95, is tagged `EXTERNAL_CONTENTION`, and is placed before the others so it wins ties. If another hypothesis scores higher, raise the blackout to that score.
@@ -286,11 +296,12 @@ public:
 
 ### Task 6: Wire it into the GUI and CLI
 
-**Files:** Modify `include/stuttometer/etw_session.hpp`, `src/etw_session.cpp`, `include/stuttometer/internal/session_helpers.hpp`, `src/gui/gui_controller.cpp`, `src/main.cpp`. Test: `tests/test_system_stall.cpp`.
+**Files:** Modify `include/stuttometer/etw_session.hpp`, `src/etw_session.cpp`, `src/etw_handlers_kernel_mof.cpp`, `include/stuttometer/internal/session_helpers.hpp`, `src/gui/gui_controller.cpp`, `src/main.cpp`. Test: `tests/test_system_stall.cpp`.
 
 **Interfaces:**
 - Consumes: everything above.
 - Produces: `void EtwSessionManager::refresh_loss_counts() noexcept`, which queries both sessions now and updates the same counters as the periodic query. That query moves into this function, so there is one copy.
+- Produces, in a header without `<windows.h>`: `bool unpack_sampled_profile(const void* data, size_t size, uint64_t& address, uint32_t& tid) noexcept`.
 - Produces, in `session_helpers`:
 
 ```cpp
@@ -300,9 +311,9 @@ SystemStallAnalysis analyze_captured_stall(const TriggerInfo& t, uint64_t from_q
                                            uint64_t ring_drops, const std::vector<EtwEventRecord>& events);
 ```
 
-- [ ] **Step 1: Write the failing tests:** `offer_next_stall` leaves the stall queued while the engine is busy and removes it once taken. With two queued, one call takes only the first. `analyze_captured_stall` rebuilds the start as end minus duration, to within 1 microsecond.
+- [ ] **Step 1: Write the failing tests:** `unpack_sampled_profile` reads the address at offset 0 and the thread ID at offset 8 of a 16-byte payload. An 8-byte payload gives the address and thread ID 0. Under 8 bytes, or null, returns false. `offer_next_stall` leaves the stall queued while the engine is busy and removes it once taken. With two queued, one call takes only the first. `analyze_captured_stall` rebuilds the start as end minus duration, to within 1 microsecond.
 - [ ] **Step 2: Push. Expected:** compile error, `offer_next_stall` is not declared.
-- [ ] **Step 3: Implement in both loops:**
+- [ ] **Step 3: Implement.** The sampled-profile handler sets `rec.tid` from the payload and `rec.pid` with `normalize_and_resolve_pid(0, tid, tid_to_pid_)`, because the event header does not reliably hold the sampled thread. Thread ID 0 is the idle thread and gives pid 0. Then, in both loops:
   - Set `etw_config.enable_kernel_profile` when the monitor will run with the heartbeat on. Nothing else turns samples on.
   - Create the monitor after capture starts, and stop it before capture ends.
   - Every 2 seconds call `refresh_loss_counts()` and record the result in `LossHistory`.
@@ -360,7 +371,8 @@ No code. Uses the app from the last CI run. The results go in this file.
 - [ ] `stuttometer.exe --self-check` is clean.
 - [ ] Close the app and rename `%LOCALAPPDATA%\Stuttometer\settings.json` to `settings.old.json`, if it exists. Rename it back after these checks.
 - [ ] With no settings file, the app starts with auto-save on, pointing to `Stuttometer Reports` on the Desktop. Both new checkboxes are ticked and the Settings window looks right.
-- [ ] **False alarm:** suspend the app for 1 second from Resource Monitor. It reports one system stall with verdict `interrupts_running`.
+- [ ] **False alarm:** suspend the app for 1 second from Resource Monitor. It reports one system stall. The verdict is `interrupts_running` or, if only the app was held up, `cores_active` or `some_cores_silent`; it must not be `all_cores_silent`.
+- [ ] **Program name:** run a program that keeps every core busy at the highest priority for 200 ms. If a stall is reported, it names that program.
 - [ ] **Auto-save:** suspend it again, then end it from Task Manager. The report is in the `.jsonl` file.
 - [ ] **Screen off:** repeat the false alarm check with the screen off. The verdict is the same and `samples_working` is true.
 - [ ] **Quiet run:** 1 hour at idle gives no system stall reports. CPU use with stall detection on is less than 1 point higher than with `--no-system-stall`, at idle and in the heaviest game available.

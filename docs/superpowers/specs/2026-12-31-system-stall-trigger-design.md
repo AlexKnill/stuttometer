@@ -1,6 +1,6 @@
 # System stall trigger: design
 
-Status: revision 3, waiting for approval. Base: upstream acf162f.
+Status: revision 3, approved 2026-12-31, with program names added at the owner's request. Base: upstream acf162f.
 
 - Revision 1 (approved) used CPU samples as a heartbeat. Tests showed that sleeping cores send too few.
 - Revision 2 (approved) replaced them with a heartbeat thread on each core.
@@ -146,6 +146,15 @@ real captures.
 - Otherwise the existing hypotheses rank as they do now, with a stall-specific summary if none fit. The existing
   "unprofiled hardware or SMI" fallback must not claim a firmware stall when cores were active.
 
+### Naming the busy program
+
+For `interrupts_running`, the report names up to two programs that had the most CPU samples during the stall, with their
+share of all samples. Programs under 10% are left out, and so are idle samples. The summary names the first one if it
+has at least 25%.
+
+This shows what was running, not what is to blame. A driver that interrupts a program is counted under that program, so
+the driver findings in the same report matter too.
+
 ### Reporting
 
 - `TriggerSource::SYSTEM_STALL = 7`, shown as "System stall". `TriggerInfo` stays 64 bytes: the start is derived from
@@ -163,8 +172,7 @@ real captures.
   `SHGetKnownFolderPath(FOLDERID_Desktop)`, since OneDrive often moves it. If the lookup fails, use the app's usual folder. Existing users' settings are untouched.
 - **Sleep:** while capturing, ask Windows not to put the PC to sleep. The screen can still turn off.
 - **Switches:** two checkboxes in Settings, both on by default: "Detect system stalls" and
-  "Use core heartbeat
-  and CPU samples".
+  "Use core heartbeat and CPU samples".
 - The CLI gets the matching `--no-system-stall` and `--no-core-heartbeat`.
 - The on-screen pop-up stays off by default, as it is today.
 
