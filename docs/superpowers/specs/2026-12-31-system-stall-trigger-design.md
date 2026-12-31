@@ -128,7 +128,7 @@ trace was off, or fewer than 75% of cores had a working heartbeat.
 If samples are not arriving (fewer than 20 in the baseline second, or switched off), silence is weaker evidence. The
 result is then also `inconclusive` when:
 
-- a single driver call (DPC or ISR) covers the whole silence, or
+- a single driver call (DPC or ISR) covers the silence, give or take 20 ms, or
 - activity had already been silent for more than half the stall's length at some point in the baseline.
 
 With the heartbeat and samples switched off, only `all_cores_silent`, `interrupts_running` and `inconclusive` are

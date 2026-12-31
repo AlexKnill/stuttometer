@@ -181,7 +181,7 @@ Rules, checked in this order:
 1. `EVENTS_LOST` if anything was lost or `ring_drops > 0`. `WINDOW_CUT_SHORT` if less than 900 ms was recorded before the stall. `KERNEL_TRACE_OFF` if `!kernel_trace_on`. `EVENTS_LATE` if no `DPC`, `ISR` or `PROFILE` record has a timestamp after the stall's end.
 2. Heartbeat on: a core is judged if it is pinned and has at least 32 beats in the 1 second before the stall. Fewer than 75% judged gives `TOO_FEW_CORES`. No core stopped gives `CORES_ACTIVE`. Some but not all judged cores stopped gives `SOME_CORES_SILENT`.
 3. All judged cores stopped, or heartbeat off: if records were silent for less than the gap minus 20 ms, `INTERRUPTS_RUNNING`. If samples are working, `ALL_CORES_SILENT`.
-4. Samples not working: if one `DPC` or `ISR` record covers that whole silence (from `qpc_timestamp - duration_us` to `qpc_timestamp`), `LONG_DRIVER_CALL`. If the longest event silence in the baseline is more than half the gap, `QUIET_BASELINE`. Otherwise `ALL_CORES_SILENT`.
+4. Samples not working: if one `DPC` or `ISR` record (from `qpc_timestamp - duration_us` to `qpc_timestamp`) overlaps that silence for at least its length minus 20 ms, `LONG_DRIVER_CALL`. If the longest event silence in the baseline is more than half the gap, `QUIET_BASELINE`. Otherwise `ALL_CORES_SILENT`.
 
 Samples are working when the baseline second holds at least 20 `PROFILE` records from all cores together. Silence is measured between record timestamps inside the stall, with its start and end counted as marks. `CoreStallInfo::beats` and `samples` count inside the stall.
 
@@ -201,7 +201,9 @@ Samples are working when the baseline second holds at least 20 `PROFILE` records
 | One core's beats stop, events continue | `SOME_CORES_SILENT`, only that core has `stopped` |
 | Nothing stops | `CORES_ACTIVE` |
 | No samples at all; all stop, and one DPC of 190,000 us ends just after the stall | `INCONCLUSIVE`, `LONG_DRIVER_CALL` |
-| No samples at all; the same with a disk event of 190,000 us | `ALL_CORES_SILENT` |
+| No samples at all; all stop, and one DPC starts 1 ms into the stall and ends with it | `INCONCLUSIVE`, `LONG_DRIVER_CALL` |
+| No samples at all; all stop, and one 100 ms DPC ends just after the stall | `ALL_CORES_SILENT` |
+| No samples at all; all stop, and one disk event of 190,000 us ends just after the stall | `ALL_CORES_SILENT` |
 | Everything stops, and nothing was recorded after the stall | `INCONCLUSIVE`, `EVENTS_LATE` |
 | No samples at all; all stop, but the baseline has a 100 ms event silence | `INCONCLUSIVE`, `QUIET_BASELINE` |
 | One lost event; one lost buffer; one ring drop | `INCONCLUSIVE`, `EVENTS_LOST` |
