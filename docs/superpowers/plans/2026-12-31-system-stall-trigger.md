@@ -38,10 +38,10 @@ Release), and the final commit of each task must pass on `system-stall-trigger` 
 
 ## Review Focus
 
-1. **One very long driver call.** A DPC or ISR is logged only when it ends, so 188 ms inside one looks like silence. It must never be reported as `all_cores_silent`. (Task 3)
+1. **One very long driver call.** A DPC or ISR is logged only when it ends, so 188 ms inside one looks like silence. A real freeze that lands during a driver call looks the same. Neither may be reported as certain. (Task 3)
 2. **The PC sleeps or resumes.** No report, even if the detector wakes before Windows says it resumed. (Task 2)
 3. **An audio glitch from the same freeze fires first.** The stall must still be reported afterwards. (Task 5)
-4. **Lost events are counted late.** The kernel count refreshes only every 1.6 seconds, so a loss during the freeze could be missed. Counts must be refreshed before the verdict. (Task 6)
+4. **Events arrive or are counted late.** Events still on their way look like silence, and the kernel's lost count refreshes only every 1.6 seconds. Neither may lead to `all_cores_silent`. (Tasks 3, 5 and 6)
 5. **The Desktop folder is missing or redirected.** Auto-save must still work, using the app's usual folder. (Task 8)
 
 ## Files
@@ -141,7 +141,8 @@ public:
 
 ```cpp
 enum class StallVerdict : uint8_t { INCONCLUSIVE, ALL_CORES_SILENT, INTERRUPTS_RUNNING, SOME_CORES_SILENT, CORES_ACTIVE };
-enum class StallReason : uint8_t { NONE, EVENTS_LOST, WINDOW_CUT_SHORT, KERNEL_TRACE_OFF, TOO_FEW_CORES, QUIET_BASELINE };
+enum class StallReason : uint8_t { NONE, EVENTS_LOST, WINDOW_CUT_SHORT, KERNEL_TRACE_OFF, EVENTS_LATE, TOO_FEW_CORES,
+                                    LONG_DRIVER_CALL, QUIET_BASELINE };
 std::string_view to_string(StallVerdict v) noexcept;   // "all_cores_silent", "interrupts_running", ...
 std::string_view to_string(StallReason r) noexcept;    // "none", "events_lost", ...
 
@@ -174,11 +175,11 @@ SystemStallAnalysis analyze_system_stall(const StallInput& in, const std::vector
 
 Rules, checked in this order:
 
-1. `EVENTS_LOST` if anything was lost or `ring_drops > 0`. `WINDOW_CUT_SHORT` if less than 900 ms was recorded before the stall. `KERNEL_TRACE_OFF` if `!kernel_trace_on`.
+1. `EVENTS_LOST` if anything was lost or `ring_drops > 0`. `WINDOW_CUT_SHORT` if less than 900 ms was recorded before the stall. `KERNEL_TRACE_OFF` if `!kernel_trace_on`. `EVENTS_LATE` if no `DPC` or `ISR` record has a timestamp after the stall's end.
 2. Heartbeat on: a core is judged if it is pinned and has at least 32 beats in the 1 second before the stall. Fewer than 75% judged gives `TOO_FEW_CORES`. No core stopped gives `CORES_ACTIVE`. Some but not all judged cores stopped gives `SOME_CORES_SILENT`.
-3. All judged cores stopped, or heartbeat off: if events were silent for less than the gap minus 20 ms, `INTERRUPTS_RUNNING`. If the longest event silence in the baseline is more than half the gap, `QUIET_BASELINE`. Otherwise `ALL_CORES_SILENT`.
+3. All judged cores stopped, or heartbeat off: if events were silent for less than the gap minus 20 ms, `INTERRUPTS_RUNNING`. If one `DPC` or `ISR` record covers that whole silence (from `qpc_timestamp - duration_us` to `qpc_timestamp`), `LONG_DRIVER_CALL`. If the longest event silence in the baseline is more than half the gap, `QUIET_BASELINE`. Otherwise `ALL_CORES_SILENT`.
 
-Silence is measured inside the stall, with its start and end counted as marks. A `DPC` or `ISR` record counts as activity from `qpc_timestamp - duration_us` to `qpc_timestamp`. All other records count at their timestamp only.
+Silence is measured between record timestamps inside the stall, with its start and end counted as marks.
 
 - [ ] **Step 1: Write the failing tests.** A helper builds 12 cores beating every 15.6 ms and events every 6 ms for 1 second, then a 188 ms stall. One test each:
 
@@ -189,8 +190,9 @@ Silence is measured inside the stall, with its start and end counted as marks. A
 | All beats stop, events continue | `INTERRUPTS_RUNNING` |
 | One core's beats stop, events continue | `SOME_CORES_SILENT`, only that core has `stopped` |
 | Nothing stops | `CORES_ACTIVE` |
-| All beats stop, the only event is a DPC of 180,000 us ending with the stall | `INTERRUPTS_RUNNING` |
-| The same with a disk event of 180,000 us | `ALL_CORES_SILENT` |
+| All stop, and one DPC of 190,000 us ends just after the stall | `INCONCLUSIVE`, `LONG_DRIVER_CALL` |
+| The same with a disk event of 190,000 us | `ALL_CORES_SILENT` |
+| All stop, and no DPC or ISR was recorded after the stall | `INCONCLUSIVE`, `EVENTS_LATE` |
 | All stop, but the baseline has a 100 ms event silence | `INCONCLUSIVE`, `QUIET_BASELINE` |
 | One lost event; one lost buffer; one ring drop | `INCONCLUSIVE`, `EVENTS_LOST` |
 | Recording began 500 ms before the stall | `INCONCLUSIVE`, `WINDOW_CUT_SHORT` |
@@ -253,7 +255,7 @@ public:
 - Produces: last field of `CorrelateOptions`, `const SystemStallAnalysis* system_stall{nullptr}`, and `std::optional<SystemStallAnalysis> DiagnosticReport::system_stall`.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `on_system_stall` with a 188 ms stall on an armed engine returns true. Its report has `source == SYSTEM_STALL`, `duration_ms` 188, `trigger_timestamp_qpc == end_qpc`, `target_pid == 0`, and a window start of `end - 1,188 ms`. A 5,000 ms stall gives a window start of `end - 6,000 ms`.
+  - `on_system_stall` with a 188 ms stall on an armed engine returns true. Its report has `source == SYSTEM_STALL`, `duration_ms` 188, `trigger_timestamp_qpc == end_qpc`, `target_pid == 0`, a window start of `end - 1,188 ms` and a window end of `end + 250 ms`. A 5,000 ms stall gives a window start of `end - 6,000 ms`.
   - It is accepted when a target process is set and `min_report_severity` is `DANGER`.
   - **Same freeze, audio first:** after `on_audio_glitch` is taken, `on_system_stall` returns false and `suppressed_trigger_count()` does not change. After the audio report completes and the cooldown ends, the same stall returns true.
   - `ALL_CORES_SILENT`: the first diagnosis is `system_wide_execution_blackout`, even when the window also holds a 4.5 ms DPC, and its summary is exactly `All CPU cores stopped at once. A firmware interrupt (SMI) or hypervisor stall is likely.`
@@ -262,13 +264,13 @@ public:
 - [ ] **Step 2: Push. Expected:** compile error, `on_system_stall` is not a member.
 - [ ] **Step 3: Implement.**
   - `on_system_stall` returns false when the state is not `ARMED`, before `initiate_trigger_atomic`, so waiting does not inflate the suppressed count.
-  - `poll_state` uses a pre-window of `min(gap + 1,000 ms, 6,000 ms)` for this source.
+  - `poll_state` uses a pre-window of `min(gap + 1,000 ms, 6,000 ms)` for this source, and its post-window is the larger of the setting and 250 ms, so a quiet PC has time to record something after the stall.
   - The blackout hypothesis has confidence 0.95, is tagged `EXTERNAL_CONTENTION`, and is placed before the others so it wins ties. If another hypothesis scores higher, raise the blackout to that score.
   - The existing SMI fallback is skipped for this source. `system_stall_unexplained` has confidence 0.30 and these summaries:
 
 | Verdict | Summary |
 |---|---|
-| `interrupts_running` | `Programs were held up on every core, but the cores were still handling interrupts. This points to software or a driver, not a firmware freeze.` |
+| `interrupts_running` | `Programs were held up on every core, but Windows was still handling interrupts. This points to software or a driver, not a firmware freeze.` |
 | `some_cores_silent` | `Some CPU cores stopped responding while others kept running.` |
 | `cores_active` | `Stuttometer was held up, but every CPU core kept running.` |
 | `inconclusive` | `The PC stalled, but there was not enough evidence to say which cores stopped.` |
@@ -298,7 +300,7 @@ SystemStallAnalysis analyze_captured_stall(const TriggerInfo& t, uint64_t from_q
   - Create the monitor after capture starts, and stop it before capture ends.
   - Every 2 seconds call `refresh_loss_counts()` and record the result in `LossHistory`.
   - Call `offer_next_stall` just before `poll_state`. In the GUI, hold `trigger_engine_mutex_` as that code already does.
-  - For `SYSTEM_STALL` reports: take the snapshot, call `refresh_loss_counts()`, work out the loss since `from_qpc`, analyze, and pass the result in `CorrelateOptions`. Set `.window_pre_ms` to the real window length. Other triggers keep their current loss figures.
+  - For `SYSTEM_STALL` reports: take the snapshot with a wait limit of 1,000 ms for late events (new last parameter of `capture_trigger_snapshot`, default `POST_TRIGGER_DRAIN_BUDGET_MS`), call `refresh_loss_counts()`, work out the loss since `from_qpc`, analyze, and pass the result in `CorrelateOptions`. Set `.window_pre_ms` to the real window length. Other triggers keep their current loss figures.
   - At the end of a session, log the overflow and too-long counts if either is above zero.
 - [ ] **Step 4: Push. Expected:** CI passes.
 - [ ] **Step 5: Commit** as `feat: detect system stalls while capturing`.

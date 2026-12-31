@@ -109,8 +109,9 @@ signals are compared: the heartbeats, and the Windows events from all cores take
 | `cores_active` | No core's heartbeat stopped. Only the detector was delayed |
 | `inconclusive` | See below. The reason is included |
 
-It is `inconclusive` when events were lost near the stall, the window was cut short, or fewer than 75% of cores had a
-working heartbeat. It is also `inconclusive` when no core beat and no event arrived, but events had already been silent
+It is `inconclusive` when events were lost near the stall or had not arrived yet, the window was cut short, the kernel
+trace was off, or fewer than 75% of cores had a working heartbeat. It is also `inconclusive` when a single driver call
+(DPC or ISR) covers the whole silence, because a freeze during that call and a stuck driver look the same. It is also `inconclusive` when no core beat and no event arrived, but events had already been silent
 for more than half the stall's length at some point in the baseline. Then the silence proves nothing. This covers a PC
 that goes very quiet with the screen off.
 
