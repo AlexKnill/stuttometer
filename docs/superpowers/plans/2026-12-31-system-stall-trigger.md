@@ -371,7 +371,7 @@ No code. Uses the app from the last CI run. The results go in this file.
 - [ ] `stuttometer.exe --self-check` is clean.
 - [ ] Close the app and rename `%LOCALAPPDATA%\Stuttometer\settings.json` to `settings.old.json`, if it exists. Rename it back after these checks.
 - [ ] With no settings file, the app starts with auto-save on, pointing to `Stuttometer Reports` on the Desktop. Both new checkboxes are ticked and the Settings window looks right.
-- [ ] **False alarm:** suspend the app for 1 second from Resource Monitor. It reports one system stall. The verdict is `interrupts_running` or, if only the app was held up, `cores_active` or `some_cores_silent`; it must not be `all_cores_silent`.
+- [ ] **False alarm:** suspend the app for 1 second from Resource Monitor. It reports one system stall with verdict `interrupts_running`.
 - [ ] **Program name:** run a program that keeps every core busy at the highest priority for 200 ms. If a stall is reported, it names that program.
 - [ ] **Auto-save:** suspend it again, then end it from Task Manager. The report is in the `.jsonl` file.
 - [ ] **Screen off:** repeat the false alarm check with the screen off. The verdict is the same and `samples_working` is true.
