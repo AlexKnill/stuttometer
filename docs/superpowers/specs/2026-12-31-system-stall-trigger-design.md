@@ -158,14 +158,15 @@ The report states the limits of its evidence. "Long" and "quiet" mean silent for
 |---|---|---|
 | `all_cores_silent` | Heartbeat off | This is less certain |
 | `all_cores_silent` | Windows was also quiet in the baseline | This is less certain |
-| `interrupts_running` | Long event silence | For how long Windows recorded nothing, and that a firmware freeze cannot be ruled out |
+| `interrupts_running` | Long event silence | For how long Windows recorded nothing, and that a firmware freeze cannot be ruled out. The busiest program is not named, because few samples are left |
 | `interrupts_running` | Heartbeat off | Only Stuttometer is known to have been held up, not other programs |
+| `some_cores_silent` | Long event silence, and a long time with no beat from any judged core | Every core stopped responding for part of the stall, for how long Windows recorded nothing, and that a firmware freeze cannot be ruled out |
 
 ### Naming the busy program
 
 For `interrupts_running`, the report names up to two programs that had the most CPU samples during the stall, with their
 share of all samples. Programs under 10% are left out, and so are idle samples. The summary names the first one if it
-has at least 25%.
+has at least 25%, unless Windows recorded nothing for more than half of the stall.
 
 This shows what was running, not what is to blame. A driver that interrupts a program is counted under that program, so
 the driver findings in the same report matter too.

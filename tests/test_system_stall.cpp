@@ -378,8 +378,32 @@ static void test_blackout_text() {
     }
 }
 
-static std::string summary_with_busiest(uint32_t pid, double share) {
+static void test_some_cores_text() {
+    std::cout << "[TEST] The text when only some cores were silent for long enough...\n";
+    const auto text = [](double beat_silence_ms, double event_silence_ms) {
+        SystemStallAnalysis a = analysis_with(StallVerdict::SOME_CORES_SILENT);
+        a.beat_silence_ms = beat_silence_ms;
+        a.event_silence_ms = event_silence_ms;
+        return correlate_stall(a).diagnoses[0].summary;
+    };
+    const std::string some_cores = "Some CPU cores stopped responding while others kept running.";
+    STUTTO_ASSERT(text(8.0, 8.0) == some_cores);
+    STUTTO_ASSERT(text(166.6, 8.0) == some_cores);
+    STUTTO_ASSERT(text(8.0, 166.6) == some_cores);
+    // Both silences must be longer than half of the 188 ms stall.
+    STUTTO_ASSERT(text(94.0, 166.6) == some_cores);
+    STUTTO_ASSERT(text(166.6, 94.0) == some_cores);
+    STUTTO_ASSERT(text(94.1, 94.1) ==
+        "Every CPU core stopped responding for at least part of the stall. Windows recorded nothing for 94 ms of that "
+        "time, so a firmware freeze cannot be ruled out.");
+    STUTTO_ASSERT(text(170.0, 166.6) ==
+        "Every CPU core stopped responding for at least part of the stall. Windows recorded nothing for 167 ms of that "
+        "time, so a firmware freeze cannot be ruled out.");
+}
+
+static std::string summary_with_busiest(uint32_t pid, double share, double event_silence_ms = 8.0) {
     SystemStallAnalysis a = analysis_with(StallVerdict::INTERRUPTS_RUNNING);
+    a.event_silence_ms = event_silence_ms;
     a.busiest.resize(1);
     a.busiest[0].pid = pid;
     a.busiest[0].share = share;
@@ -395,6 +419,13 @@ static void test_diagnosis_names_busiest_program() {
     STUTTO_ASSERT(summary_with_busiest(4, 0.24) == kInterruptsSummary);
     // Rounds to 25%, but is below it.
     STUTTO_ASSERT(summary_with_busiest(4, 0.249) == kInterruptsSummary);
+
+    // After a long silence, too few samples are left to name a program. Exactly half the stall is not yet long.
+    STUTTO_ASSERT(summary_with_busiest(4, 1.0, 94.0) ==
+                  kInterruptsSummary + " Most active program: System (100% of CPU samples).");
+    STUTTO_ASSERT(summary_with_busiest(4, 1.0, 166.6) ==
+                  "Programs were held up on every core. Windows recorded nothing for 167 ms of that time, "
+                  "so a firmware freeze cannot be ruled out.");
 
     // Another finding does not hide the program.
     SystemStallAnalysis a = analysis_with(StallVerdict::INTERRUPTS_RUNNING);
@@ -2041,6 +2072,7 @@ int main() {
     test_diagnosis_other_verdicts();
     test_held_up_text();
     test_blackout_text();
+    test_some_cores_text();
     test_diagnosis_names_busiest_program();
     test_stall_details_come_first();
     test_driver_call_ranking_limits();

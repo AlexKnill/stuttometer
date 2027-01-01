@@ -251,6 +251,10 @@ constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
 // What a report says about the stall itself, including what was not measured.
 [[nodiscard]] inline std::string stall_summary(const std::optional<SystemStallAnalysis>& analysis) {
     const StallVerdict verdict = analysis ? analysis->verdict : StallVerdict::INCONCLUSIVE;
+    const bool silent = analysis && is_mostly_silent(*analysis);
+    const std::string recorded_nothing = silent
+        ? "Windows recorded nothing for " + std::to_string(std::lround(analysis->event_silence_ms)) + " ms of that time"
+        : std::string{};
     switch (verdict) {
         case StallVerdict::ALL_CORES_SILENT: {
             std::string s = "All CPU cores stopped at once. A firmware interrupt (SMI) or hypervisor stall is likely.";
@@ -265,9 +269,6 @@ constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
             return s;
         }
         case StallVerdict::INTERRUPTS_RUNNING: {
-            const bool silent = is_mostly_silent(*analysis);
-            const std::string recorded_nothing =
-                "Windows recorded nothing for " + std::to_string(std::lround(analysis->event_silence_ms)) + " ms of that time";
             std::string s;
             if (analysis->heartbeat_on) {
                 s = silent
@@ -281,7 +282,8 @@ constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
                     : "Stuttometer was held up, but Windows was still handling interrupts.";
                 s += " The core heartbeat was off, so it is not known whether other programs were held up.";
             }
-            if (!analysis->busiest.empty() && analysis->busiest.front().share >= 0.25) {
+            // After a long silence, too few samples are left to name a program.
+            if (!silent && !analysis->busiest.empty() && analysis->busiest.front().share >= 0.25) {
                 const BusyProcess& top = analysis->busiest.front();
                 s += " Most active program: " + top.process + " ("
                     + std::to_string(std::lround(top.share * 100.0)) + "% of CPU samples).";
@@ -289,6 +291,11 @@ constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
             return s;
         }
         case StallVerdict::SOME_CORES_SILENT:
+            // In a full stop, a beat just before or after it can leave a core silent for too short a time.
+            if (silent && analysis->beat_silence_ms * 2.0 > analysis->gap_ms) {
+                return "Every CPU core stopped responding for at least part of the stall. " + recorded_nothing
+                    + ", so a firmware freeze cannot be ruled out.";
+            }
             return "Some CPU cores stopped responding while others kept running.";
         case StallVerdict::CORES_ACTIVE:
             return "Stuttometer was held up, but every CPU core kept running.";
