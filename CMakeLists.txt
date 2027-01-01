@@ -97,6 +97,7 @@ add_library(stuttometer_core STATIC
   src/display_strings.cpp
   src/system_stall.cpp
   src/system_stall_monitor.cpp
+  src/keep_awake.cpp
 )
 
 target_include_directories(stuttometer_core

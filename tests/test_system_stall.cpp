@@ -24,6 +24,7 @@
 #include "stuttometer/flight_recorder.hpp"
 #include "stuttometer/gui_config.hpp"
 #include "stuttometer/internal/display_strings.hpp"
+#include "stuttometer/internal/keep_awake.hpp"
 #include "stuttometer/internal/redaction_utils.hpp"
 #include "stuttometer/internal/session_helpers.hpp"
 #include "stuttometer/json_reporter.hpp"
@@ -972,6 +973,22 @@ static void test_first_run_defaults() {
     STUTTO_ASSERT(serialize(no_folder) == serialize(GuiConfig{}));
 }
 
+static void test_keep_awake() {
+    std::cout << "[TEST] Keep awake while capturing...\n";
+    // The request belongs to the thread, so use a fresh one. Asking for the previous state also clears it.
+    std::thread([] {
+        {
+            const KeepAwake keep_awake;
+            STUTTO_ASSERT(keep_awake.active());
+            const EXECUTION_STATE held = SetThreadExecutionState(ES_CONTINUOUS);
+            STUTTO_ASSERT((held & ES_SYSTEM_REQUIRED) != 0);
+            STUTTO_ASSERT((held & ES_DISPLAY_REQUIRED) == 0);
+        }
+        { const KeepAwake released; }
+        STUTTO_ASSERT((SetThreadExecutionState(ES_CONTINUOUS) & ES_SYSTEM_REQUIRED) == 0);
+    }).join();
+}
+
 #endif
 
 static void test_unpack_sampled_profile() {
@@ -1789,6 +1806,7 @@ int main() {
     test_stall_switches_on_the_command_line();
     test_first_run_reports_dir();
     test_first_run_defaults();
+    test_keep_awake();
 #endif
     std::cout << "All system stall tests PASSED.\n";
     return 0;

@@ -5,6 +5,7 @@
 #include "stuttometer/etw_session.hpp"
 #include "stuttometer/internal/session_helpers.hpp"
 #include "stuttometer/internal/async_report_writer.hpp"
+#include "stuttometer/internal/keep_awake.hpp"
 #include "stuttometer/privilege_utils.hpp"
 #include "stuttometer/ndjson_writer.hpp"
 #include "stuttometer/csv_exporter.hpp"
@@ -435,6 +436,8 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
         }
         std::cerr << "). Run --self-check for diagnostics.\n";
     }
+
+    const stuttometer::KeepAwake keep_awake;  // until capture ends, on this thread
 
     int exit_code = 0;
     try {

@@ -6,6 +6,7 @@
 #include "stuttometer/internal/gui_constants.hpp"
 #include "stuttometer/internal/session_helpers.hpp"
 #include "stuttometer/internal/async_report_writer.hpp"
+#include "stuttometer/internal/keep_awake.hpp"
 #include <algorithm>
 #include <iomanip>
 #include <optional>
@@ -746,6 +747,8 @@ void GuiController::session_worker_loop(GuiConfig config) {
             finish_session_idle();
             return;
         }
+
+    const KeepAwake keep_awake;  // until this session ends, on this thread
 
     DriverSymbolResolver driver_resolver;
     CorrelatorThresholds thresholds = session_helpers::make_correlator_thresholds(config);

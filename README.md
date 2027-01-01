@@ -159,6 +159,10 @@ Stuttometer includes a standalone native Win32 GUI built on Common Controls v6 w
 .\build\Release\stuttometer_gui.exe
 ```
 
+### Overnight Capture
+
+While capturing, the GUI and CLI keep the PC from going to sleep on its own; the screen may still turn off. Pressing the power or sleep button, or closing the lid, can still put it to sleep. Keep laptops plugged in: on battery, some can sleep anyway.
+
 ### Where Reports Are Saved
 
 On first launch (when there is no settings file yet), auto-save is on and reports go to a `Stuttometer Reports` folder on your Desktop, or to `%LOCALAPPDATA%\Stuttometer\Reports` if the Desktop cannot be found. The folder is created when you first start a capture. Each capture writes one session bundle (`stutto_session_*.jsonl`), and the newest 20 are kept.
