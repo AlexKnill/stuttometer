@@ -230,6 +230,16 @@ constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
     return stall.event_silence_ms * 2.0 > stall.gap_ms;
 }
 
+// Whether the cores are known to have been mostly idle: fewer than half of the 1 sample per ms that a busy core gives.
+// An idle core usually gives few samples. Where it gives as many as a busy one, as on some virtual machines, this is false.
+// After a long silence of the events, few samples prove nothing.
+[[nodiscard]] inline bool were_cores_mostly_idle(const SystemStallAnalysis& stall) noexcept {
+    if (!stall.heartbeat_on || !stall.samples_working) return false;
+    uint64_t samples = 0;
+    for (const CoreStallInfo& core : stall.cores) samples += core.samples;
+    return static_cast<double>(samples) * 2.0 < stall.gap_ms * static_cast<double>(stall.cores.size());
+}
+
 // How long a driver call ran inside a stall, in ms. call_end_ms is relative to the end of the stall.
 [[nodiscard]] inline double call_ms_inside_stall(double call_end_ms, uint32_t duration_us, double stall_ms) noexcept {
     const double call_start_ms = call_end_ms - duration_us / 1000.0;
@@ -265,6 +275,12 @@ constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
             return s;
         }
         case StallVerdict::INTERRUPTS_RUNNING: {
+            if (!silent && were_cores_mostly_idle(*analysis)) {
+                // Names no program, since none kept the CPU busy.
+                return "Stuttometer could not run, but the CPU was mostly idle and Windows was still handling interrupts. "
+                       "Either Stuttometer itself was paused, or Windows woke programs late. "
+                       "This does not look like a firmware freeze.";
+            }
             std::string s;
             if (analysis->heartbeat_on) {
                 s = silent
@@ -291,9 +307,13 @@ constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
             // A stall starts before the freeze and ends when the detector wakes, which can be late. So some or all cores
             // can count as not stopped although they were silent for the whole freeze.
             if (all_beats_mostly_silent(*analysis)) {
-                return silent
-                    ? "Every CPU core stopped responding for at least part of the stall. " + recorded_nothing
-                        + ", so a firmware freeze cannot be ruled out."
+                if (silent) {
+                    return "Every CPU core stopped responding for at least part of the stall. " + recorded_nothing
+                        + ", so a firmware freeze cannot be ruled out.";
+                }
+                return were_cores_mostly_idle(*analysis)
+                    ? "Stuttometer could not run for at least part of the stall, "
+                      "but the CPU was mostly idle and Windows was still handling interrupts."
                     : "Programs were held up on every core for at least part of the stall, "
                       "but Windows was still handling interrupts.";
             }

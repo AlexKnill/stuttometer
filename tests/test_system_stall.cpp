@@ -349,7 +349,8 @@ static const std::string kInterruptsSummary =
 static const std::string kInconclusiveSummary =
     "The PC stalled, but there was not enough evidence to say which cores stopped.";
 
-// Windows kept recording during the stall, except where every core stopped.
+// Windows kept recording during the stall, except where every core stopped. The cores were busy: 188 samples are
+// exactly half of 1 per ms on each of the 2 cores.
 static SystemStallAnalysis analysis_with(StallVerdict verdict) {
     SystemStallAnalysis a;
     a.stall = stall_ending_now(188.0);
@@ -360,7 +361,7 @@ static SystemStallAnalysis analysis_with(StallVerdict verdict) {
     a.event_silence_ms = verdict == StallVerdict::ALL_CORES_SILENT ? 170.0 : 8.0;
     a.baseline_event_silence_ms = 6.0;
     a.cores.resize(2);
-    a.cores[1] = {true, true, 3, 7, 181.0};
+    a.cores[1] = {true, true, 3, 188, 181.0};
     return a;
 }
 
@@ -559,6 +560,77 @@ static void test_partly_silent_text() {
     }
 }
 
+static void test_text_when_the_cores_were_idle() {
+    std::cout << "[TEST] The text when the cores had little to do during the stall...\n";
+    const std::string idle =
+        "Stuttometer could not run, but the CPU was mostly idle and Windows was still handling interrupts. "
+        "Either Stuttometer itself was paused, or Windows woke programs late. This does not look like a firmware freeze.";
+    const std::string idle_partly =
+        "Stuttometer could not run for at least part of the stall, but the CPU was mostly idle and Windows was still "
+        "handling interrupts.";
+    const std::string busy_partly =
+        "Programs were held up on every core for at least part of the stall, but Windows was still handling interrupts.";
+    const std::string busiest = " Most active program: System (60% of CPU samples).";
+
+    // A stall of 5 s on 12 cores. One core took all the samples, which the others count against.
+    const auto stall = [](StallVerdict verdict, uint32_t samples) {
+        SystemStallAnalysis a = analysis_with(verdict);
+        a.gap_ms = 5000.0;
+        a.beat_silence_ms = 4990.0;
+        a.cores.assign(12, {true, true, 0, 0, 4990.0});
+        a.cores[3].samples = samples;
+        a.busiest.resize(1);
+        a.busiest[0].pid = 4;
+        a.busiest[0].share = 0.60;
+        return a;
+    };
+    const auto text = [](const SystemStallAnalysis& a) { return correlate_stall(a).diagnoses[0].summary; };
+
+    // The full rate is 60,000 samples. Half of it is not idle, and then the busiest program is named.
+    for (const uint32_t samples : {0u, 3000u, 29'999u}) {
+        STUTTO_ASSERT(text(stall(StallVerdict::INTERRUPTS_RUNNING, samples)) == idle);
+        STUTTO_ASSERT(text(stall(StallVerdict::SOME_CORES_SILENT, samples)) == idle_partly);
+        STUTTO_ASSERT(text(stall(StallVerdict::CORES_ACTIVE, samples)) == idle_partly);
+    }
+    for (const uint32_t samples : {30'000u, 30'001u, 60'000u}) {
+        STUTTO_ASSERT(text(stall(StallVerdict::INTERRUPTS_RUNNING, samples)) == kInterruptsSummary + busiest);
+        STUTTO_ASSERT(text(stall(StallVerdict::SOME_CORES_SILENT, samples)) == busy_partly);
+        STUTTO_ASSERT(text(stall(StallVerdict::CORES_ACTIVE, samples)) == busy_partly);
+    }
+
+    // The samples of all cores count together.
+    SystemStallAnalysis spread = stall(StallVerdict::INTERRUPTS_RUNNING, 0);
+    for (CoreStallInfo& core : spread.cores) core.samples = 2500;
+    STUTTO_ASSERT(text(spread) == kInterruptsSummary + busiest);
+
+    // Without working samples or the heartbeat, nobody knows whether the cores were idle.
+    for (const auto& [verdict, usual] : {std::pair{StallVerdict::INTERRUPTS_RUNNING, kInterruptsSummary + busiest},
+                                         std::pair{StallVerdict::CORES_ACTIVE, busy_partly}}) {
+        SystemStallAnalysis a = stall(verdict, 3000);
+        a.samples_working = false;
+        STUTTO_ASSERT(text(a) == usual);
+    }
+    SystemStallAnalysis no_heartbeat = stall(StallVerdict::INTERRUPTS_RUNNING, 3000);
+    no_heartbeat.heartbeat_on = false;
+    STUTTO_ASSERT(text(no_heartbeat) ==
+        "Stuttometer was held up, but Windows was still handling interrupts. "
+        "The core heartbeat was off, so it is not known whether other programs were held up." + busiest);
+
+    // Few samples are expected when Windows recorded nothing for most of the stall.
+    const std::string silence =
+        " Windows recorded nothing for 4000 ms of that time, so a firmware freeze cannot be ruled out.";
+    SystemStallAnalysis silent = stall(StallVerdict::INTERRUPTS_RUNNING, 3000);
+    silent.event_silence_ms = 4000.0;
+    STUTTO_ASSERT(text(silent) == "Programs were held up on every core." + silence);
+    silent.verdict = StallVerdict::SOME_CORES_SILENT;
+    STUTTO_ASSERT(text(silent) == "Every CPU core stopped responding for at least part of the stall." + silence);
+
+    // Only the text depends on it.
+    const DiagnosticReport r = correlate_stall(stall(StallVerdict::INTERRUPTS_RUNNING, 3000));
+    STUTTO_ASSERT(r.diagnoses[0].hypothesis == "system_stall_unexplained" && r.diagnoses[0].confidence == 0.30);
+    STUTTO_ASSERT(r.system_stall->verdict == StallVerdict::INTERRUPTS_RUNNING);
+}
+
 static std::string summary_with_busiest(uint32_t pid, double share, double event_silence_ms = 8.0) {
     SystemStallAnalysis a = analysis_with(StallVerdict::INTERRUPTS_RUNNING);
     a.event_silence_ms = event_silence_ms;
@@ -754,7 +826,7 @@ static void test_stall_json() {
         {"baseline_event_silence_ms", 6.0},
         {"cores", {
             {{"core", 0}, {"judged", false}, {"stopped", false}, {"beats", 0}, {"samples", 0}, {"longest_gap_ms", 0.0}},
-            {{"core", 1}, {"judged", true}, {"stopped", true}, {"beats", 3}, {"samples", 7}, {"longest_gap_ms", 181.0}}
+            {{"core", 1}, {"judged", true}, {"stopped", true}, {"beats", 3}, {"samples", 188}, {"longest_gap_ms", 181.0}}
         }},
         {"busiest", nlohmann::json::array()}
     };
@@ -2404,6 +2476,7 @@ int main() {
     test_held_up_text();
     test_blackout_text();
     test_partly_silent_text();
+    test_text_when_the_cores_were_idle();
     test_text_when_the_detector_wakes_late();
     test_text_when_unjudged_cores_keep_beating();
     test_diagnosis_names_busiest_program();
