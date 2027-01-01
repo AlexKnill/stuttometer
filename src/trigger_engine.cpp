@@ -144,6 +144,7 @@ TriggerEngine::TriggerEngine(const TriggerConfig& config, uint64_t qpc_freq)
     , has_target_name_(!config.target_process_name.empty())
     , pacing_max_age_qpc_(ms_to_qpc_delta(eviction_age_ms::PRESENT_AND_FLIP_TABLE, qpc_freq))
     , min_report_severity_(config.min_report_severity)
+    , only_system_stalls_(config.only_system_stalls)
 {
     prepare_utf16_target_buffers(
         config.target_process_name,
@@ -256,7 +257,7 @@ bool TriggerEngine::initiate_trigger_atomic(
     uint16_t judder_max_swing_q100,
     uint32_t audio_origin_pid
 ) noexcept {
-    if (config_.only_system_stalls && src != TriggerSource::SYSTEM_STALL) {
+    if (only_system_stalls_.load(std::memory_order_relaxed) && src != TriggerSource::SYSTEM_STALL) {
         return false;
     }
 
@@ -728,7 +729,7 @@ bool TriggerEngine::on_kernel_frame_stall(uint32_t pid, uint32_t tid, double dur
     }
 
     // The checks below count what they drop, and only_system_stalls counts nothing.
-    if (config_.only_system_stalls) {
+    if (only_system_stalls_.load(std::memory_order_relaxed)) {
         return false;
     }
 
@@ -785,7 +786,7 @@ bool TriggerEngine::on_kernel_frame_stall(uint32_t pid, uint32_t tid, double dur
 
 bool TriggerEngine::on_dwm_glitch(uint32_t /*pid*/, uint32_t /*tid*/, uint32_t missed_vblanks, double duration_ms, uint64_t timestamp_qpc, uint8_t cpu_index, double event_vblank_ms) noexcept {
     // only_system_stalls is checked here too, because the checks below count what they drop.
-    if (!config_.enable_dwm_glitch || config_.only_system_stalls) {
+    if (!config_.enable_dwm_glitch || only_system_stalls_.load(std::memory_order_relaxed)) {
         return false;
     }
     if (!std::isfinite(duration_ms) || duration_ms <= 0.0) {
@@ -1268,7 +1269,7 @@ double TriggerEngine::current_stream_baseline_ms_for_test(uint64_t stream_key, u
 }
 
 size_t TriggerEngine::flush_pending_judder_episodes(uint64_t end_qpc) noexcept {
-    if (!config_.enable_judder_detection || config_.only_system_stalls) {
+    if (!config_.enable_judder_detection || only_system_stalls_.load(std::memory_order_relaxed)) {
         return 0;
     }
     const uint8_t min_alts = std::max<uint8_t>(1, config_.judder_min_alternations);
@@ -1318,7 +1319,7 @@ size_t TriggerEngine::flush_pending_judder_episodes(
     uint64_t end_qpc,
     std::vector<FlushedTrigger>& out_triggers
 ) {
-    if (!config_.enable_judder_detection || config_.only_system_stalls) {
+    if (!config_.enable_judder_detection || only_system_stalls_.load(std::memory_order_relaxed)) {
         return 0;
     }
     const uint8_t min_alts = std::max<uint8_t>(1, config_.judder_min_alternations);

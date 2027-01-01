@@ -138,6 +138,9 @@ public:
     // Also returns false for a stall that does not end after it starts, which StallGate never produces.
     bool on_system_stall(const SystemStall& s) noexcept;
 
+    // Overrides TriggerConfig::only_system_stalls. Any thread, at any time.
+    void set_only_system_stalls(bool only) noexcept { only_system_stalls_.store(only, std::memory_order_relaxed); }
+
     // Polls the state machine (called exclusively from the single analysis/monitoring thread)
     // Contract: Exactly one consumer thread must poll poll_state() to maintain single-consumer state transitions.
     bool poll_state(uint64_t current_qpc, TriggerInfo& out_trigger, uint64_t& out_from_qpc, uint64_t& out_to_qpc);
@@ -527,6 +530,7 @@ private:
     uint32_t pacing_evict_frame_counter_{0};
 
     std::atomic<ReportSeverity> min_report_severity_{ReportSeverity::ALL};
+    std::atomic<bool> only_system_stalls_{false};
     std::atomic<double> vblank_override_ms_{0.0};
     std::atomic<double> present_threshold_override_ms_{0.0};
     std::atomic<uint64_t> filtered_reports_{0};

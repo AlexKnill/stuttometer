@@ -226,11 +226,14 @@ public:
     {
         record_loss();  // before the monitor starts, so that losses during an early stall count
         monitor_.start();
-        if (monitor_.start_qpc() == 0) {
+        if (!started()) {
             std::osyncstream(std::cerr) << "[STALL] Warning: The system stall detector could not start. "
                                         << "System stalls will not be reported.\n";
         }
     }
+
+    // False when the detector could not start, so that no stall will ever be reported.
+    bool started() const noexcept { return monitor_.start_qpc() != 0; }
 
     // Call on every pass of the loop. Does its work every 2 seconds.
     void update() {
@@ -331,7 +334,7 @@ private:
     }
 
     void warn_if_too_few_heartbeats() const {
-        if (monitor_.start_qpc() == 0 || !monitor_.heartbeat_on()) return;
+        if (!started() || !monitor_.heartbeat_on()) return;
         const std::vector<CoreBeats> cores = monitor_.beats_since(get_current_qpc());
         const auto working = static_cast<size_t>(
             std::count_if(cores.begin(), cores.end(), [](const CoreBeats& core) { return core.pinned; }));

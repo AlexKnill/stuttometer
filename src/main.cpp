@@ -553,7 +553,10 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
         bool kernel_failure_handled = false;
         auto last_refresh_query_tp = std::chrono::steady_clock::now();
         std::optional<stuttometer::session_helpers::StallWatch> stall_watch;  // empty when detection is off
-        if (config.enable_system_stall) stall_watch.emplace(session_mgr, qpc_freq, core_heartbeat);
+        if (config.enable_system_stall) {
+            stall_watch.emplace(session_mgr, qpc_freq, core_heartbeat);
+            if (!stall_watch->started()) trigger_engine.set_only_system_stalls(false);  // or nothing would be reported
+        }
 
         while (!g_stop_requested.load(std::memory_order_relaxed)) {
             const uint64_t current_qpc = stuttometer::get_current_qpc();

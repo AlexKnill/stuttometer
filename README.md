@@ -186,7 +186,7 @@ Click **Session Summary** in the top header to inspect real-time, session-wide f
 Fine-tune interface scale, capture hotkey, pre-warmed ETW sessions, buffer capacity, pre/post capture windows, detection presets, trigger modes (hybrid/dynamic/static) with separate judder detection and loading/transition suppression toggles, audio glitch detection, system stall detection, and per-subsystem anomaly thresholds directly from the UI:
 
 - **Detect system stalls** (`--system-stall`, on by default): notices when the whole PC stops responding and makes a report on its own. When off, no stalls are detected or reported.
-- **Only report whole-PC freezes** (`--only-system-stalls`, off by default, but on after the first launch of the desktop app): reports system stalls and nothing else, so slow frames in single programs do not fill the list. Frame data still reaches the session summary. It has no effect while stall detection is off.
+- **Only report whole-PC freezes** (`--only-system-stalls`, off by default, but on after the first launch of the desktop app): reports system stalls and nothing else, so slow frames in single programs do not fill the list. Frame data still reaches the session summary. It has no effect while stall detection is off or cannot start.
 - **Use core heartbeat and CPU samples** (`--core-heartbeat`, on by default): runs a small thread on every CPU core and collects CPU samples (no samples in the minimal tier), so a stall report can say whether every core stopped. It has no effect while stall detection is off.
 
 ![Stuttometer Settings Dialog](assets/settings_dialog.png)

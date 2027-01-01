@@ -283,6 +283,15 @@ static void test_engine_only_system_stalls() {
     }
 }
 
+static void test_engine_only_system_stalls_can_be_switched_off() {
+    std::cout << "[TEST] Everything is reported again once the engine no longer wants only stalls...\n";
+    for (const OtherTrigger& other : kOtherTriggers) {
+        TriggerEngine engine(only_stalls_config(true), get_qpc_frequency());
+        engine.set_only_system_stalls(false);
+        STUTTO_ASSERT(other.fire(engine));
+    }
+}
+
 static void test_engine_only_system_stalls_filters_nothing() {
     std::cout << "[TEST] With only stalls wanted, small glitches are not counted as filtered...\n";
     for (const bool only : {false, true}) {
@@ -927,6 +936,7 @@ static void test_stall_watch_poll() {
     TriggerEngine engine(TriggerConfig{}, get_qpc_frequency());
     EtwSessionManager mgr;
     session_helpers::StallWatch watch(mgr, get_qpc_frequency(), false);
+    STUTTO_ASSERT(watch.started());
     watch.stop();
     const auto poll = [&](uint64_t now_qpc) {
         Polled p;
@@ -2385,6 +2395,7 @@ int main() {
     test_engine_stall_waits_for_audio_report();
     test_engine_stall_losing_its_claim_is_not_suppressed();
     test_engine_only_system_stalls();
+    test_engine_only_system_stalls_can_be_switched_off();
     test_engine_only_system_stalls_filters_nothing();
     test_engine_only_system_stalls_keeps_the_benchmark();
     test_only_system_stalls_needs_detection();
