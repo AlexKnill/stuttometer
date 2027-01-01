@@ -382,6 +382,7 @@ No code. Uses the app from the last CI run. The results go in this file.
 - [ ] **Program name:** run a program that keeps every core busy at the highest priority for 200 ms. If a stall is reported, it names that program.
 - [ ] **Auto-save:** suspend it again, then end it from Task Manager. The report is in the `.jsonl` file.
 - [ ] **Screen off:** repeat the false alarm check with the screen off. The verdict is the same and `samples_working` is true.
+- [ ] In the screen-off report, note `baseline_event_silence_ms`. If it stays under half of a typical gap over several reports, a quiet baseline can become `inconclusive` instead of only adding "this is less certain".
 - [ ] **Quiet run:** 1 hour at idle gives no system stall reports. CPU use with stall detection on is less than 1 point higher than with `--no-system-stall`, at idle and in the heaviest game available.
 - [ ] In the heaviest game, `events_lost` and ring drops stay at 0. Session files stay small enough to send in chat (under 10 MB).
 - [ ] If possible, repeat the quiet run with Memory Integrity on.
