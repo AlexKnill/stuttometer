@@ -145,8 +145,21 @@ real captures.
 
 - `all_cores_silent` adds the hypothesis `system_wide_execution_blackout`: "All CPU cores stopped at once. A firmware
   interrupt (SMI) or hypervisor stall is likely."
-- Otherwise the existing hypotheses rank as they do now, and a stall-specific summary is always listed after them. The existing
-  "unprofiled hardware or SMI" fallback must not claim a firmware stall when cores were active.
+- Otherwise a stall-specific summary is listed first, and the existing hypotheses follow in their usual order. Most of
+  them measure waits, and a freeze makes every wait in progress longer, so a long disk read may be an effect.
+  - Only a driver call may come before the summary. It must have run for at least half of the stall, and Windows must not
+    have been silent for more than half of it. Otherwise the freeze may have made the call longer too.
+  - Without an analysis of the stall, the summary comes first.
+- The existing "unprofiled hardware or SMI" fallback must not claim a firmware stall when cores were active.
+
+The report states the limits of its evidence. "Long" and "quiet" mean silent for more than half of the stall:
+
+| Verdict | When | What the report adds or says instead |
+|---|---|---|
+| `all_cores_silent` | Heartbeat off | This is less certain |
+| `all_cores_silent` | Windows was also quiet in the baseline | This is less certain |
+| `interrupts_running` | Long event silence | For how long Windows recorded nothing, and that a firmware freeze cannot be ruled out |
+| `interrupts_running` | Heartbeat off | Only Stuttometer is known to have been held up, not other programs |
 
 ### Naming the busy program
 

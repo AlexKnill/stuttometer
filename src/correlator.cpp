@@ -237,12 +237,50 @@ constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
     return s;
 }
 
-[[nodiscard]] inline std::string unexplained_stall_summary(const std::optional<SystemStallAnalysis>& analysis) {
+// Whether Windows recorded nothing for more than half of the stall at a stretch.
+[[nodiscard]] inline bool is_mostly_silent(const SystemStallAnalysis& stall) noexcept {
+    return stall.event_silence_ms * 2.0 > stall.gap_ms;
+}
+
+// How long a driver call ran inside a stall, in ms. call_end_ms is relative to the end of the stall.
+[[nodiscard]] inline double call_ms_inside_stall(double call_end_ms, uint32_t duration_us, double stall_ms) noexcept {
+    const double call_start_ms = call_end_ms - duration_us / 1000.0;
+    return std::max(0.0, std::min(call_end_ms, 0.0) - std::max(call_start_ms, -stall_ms));
+}
+
+// What a report says about the stall itself, including what was not measured.
+[[nodiscard]] inline std::string stall_summary(const std::optional<SystemStallAnalysis>& analysis) {
     const StallVerdict verdict = analysis ? analysis->verdict : StallVerdict::INCONCLUSIVE;
     switch (verdict) {
+        case StallVerdict::ALL_CORES_SILENT: {
+            std::string s = "All CPU cores stopped at once. A firmware interrupt (SMI) or hypervisor stall is likely.";
+            const bool quiet_before = analysis->baseline_event_silence_ms * 2.0 > analysis->gap_ms;
+            if (!analysis->heartbeat_on && quiet_before) {
+                s += " The core heartbeat was off, and Windows was also quiet before the stall, so this is less certain.";
+            } else if (!analysis->heartbeat_on) {
+                s += " The core heartbeat was off, so this is less certain.";
+            } else if (quiet_before) {
+                s += " Windows was also quiet before the stall, so this is less certain.";
+            }
+            return s;
+        }
         case StallVerdict::INTERRUPTS_RUNNING: {
-            std::string s = "Programs were held up on every core, but Windows was still handling interrupts. "
-                            "This points to software or a driver, not a firmware freeze.";
+            const bool silent = is_mostly_silent(*analysis);
+            const std::string recorded_nothing =
+                "Windows recorded nothing for " + std::to_string(std::lround(analysis->event_silence_ms)) + " ms of that time";
+            std::string s;
+            if (analysis->heartbeat_on) {
+                s = silent
+                    ? "Programs were held up on every core. " + recorded_nothing
+                        + ", so a firmware freeze cannot be ruled out."
+                    : "Programs were held up on every core, but Windows was still handling interrupts. "
+                      "This points to software or a driver, not a firmware freeze.";
+            } else {
+                s = silent
+                    ? "Stuttometer was held up, and " + recorded_nothing + "."
+                    : "Stuttometer was held up, but Windows was still handling interrupts.";
+                s += " The core heartbeat was off, so it is not known whether other programs were held up.";
+            }
             if (!analysis->busiest.empty() && analysis->busiest.front().share >= 0.25) {
                 const BusyProcess& top = analysis->busiest.front();
                 s += " Most active program: " + top.process + " ("
@@ -254,7 +292,6 @@ constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
             return "Some CPU cores stopped responding while others kept running.";
         case StallVerdict::CORES_ACTIVE:
             return "Stuttometer was held up, but every CPU core kept running.";
-        case StallVerdict::ALL_CORES_SILENT:  // has its own hypothesis
         case StallVerdict::INCONCLUSIVE:
             break;
     }
@@ -824,8 +861,7 @@ DiagnosticReport CorrelationEngine::correlate(
         };
         // Severity is full from 3 ms, so the score cannot tell a 3 ms call from one as long as the stall.
         auto ms_inside_stall = [&](const DpcCandidate& c) noexcept {
-            const double call_start_ms = c.offset_ms - c.record.duration_us / 1000.0;
-            return std::max(0.0, std::min(c.offset_ms, 0.0) - std::max(call_start_ms, -trigger.duration_ms));
+            return call_ms_inside_stall(c.offset_ms, c.record.duration_us, trigger.duration_ms);
         };
         std::sort(dpc_candidates.begin(), dpc_candidates.end(), [&](const DpcCandidate& a, const DpcCandidate& b) {
             if (trigger.source == TriggerSource::SYSTEM_STALL) {
@@ -1735,13 +1771,13 @@ DiagnosticReport CorrelationEngine::correlate(
                 blackout.confidence = std::max(blackout.confidence, other.confidence);
             }
             blackout.factors = { 1.0, 1.0, 1.0 };
-            blackout.summary = "All CPU cores stopped at once. A firmware interrupt (SMI) or hypervisor stall is likely.";
+            blackout.summary = stall_summary(report.system_stall);
             hypotheses.insert(hypotheses.begin(), std::move(blackout));  // first, so it wins ties
         } else {
             Diagnosis unexplained;  // always listed, so that another finding never hides the verdict
             unexplained.hypothesis = "system_stall_unexplained";
             unexplained.confidence = 0.30;
-            unexplained.summary = unexplained_stall_summary(report.system_stall);
+            unexplained.summary = stall_summary(report.system_stall);
             hypotheses.push_back(std::move(unexplained));
         }
     }
@@ -1859,10 +1895,24 @@ DiagnosticReport CorrelationEngine::correlate(
         return a.confidence > b.confidence;
     });
 
-    // The stall details describe the stall rather than explain it, so every finding comes before them.
-    std::stable_partition(hypotheses.begin(), hypotheses.end(), [](const Diagnosis& d) {
-        return d.hypothesis != "system_stall_unexplained";
+    // The stall details come before other findings, which may be effects of the stall: a freeze makes every wait in
+    // progress longer. Only a driver call may explain the stall, if it ran for at least half of it while Windows kept
+    // recording. Otherwise the freeze may have made the call longer too. A blackout has no details and stays first.
+    const auto details = std::find_if(hypotheses.begin(), hypotheses.end(), [](const Diagnosis& d) {
+        return d.hypothesis == "system_stall_unexplained";
     });
+    if (details != hypotheses.end()) {
+        std::rotate(hypotheses.begin(), details, details + 1);
+        const auto driver_call = std::find_if(hypotheses.begin(), hypotheses.end(), [&](const Diagnosis& d) {
+            if (d.hypothesis != "dpc_isr_spike" || !report.system_stall || is_mostly_silent(*report.system_stall)) {
+                return false;
+            }
+            const EvidenceItem& longest = d.evidence.front();  // the call with the most time inside the stall
+            return call_ms_inside_stall(longest.offset_from_trigger_ms, longest.duration_us, trigger.duration_ms) * 2.0
+                >= trigger.duration_ms;
+        });
+        if (driver_call != hypotheses.end()) std::rotate(hypotheses.begin(), driver_call, driver_call + 1);
+    }
 
     for (size_t i = 0; i < hypotheses.size(); ++i) {
         hypotheses[i].rank = static_cast<uint32_t>(i + 1);

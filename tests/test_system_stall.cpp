@@ -202,6 +202,10 @@ static const std::string kInterruptsSummary =
     "Programs were held up on every core, but Windows was still handling interrupts. "
     "This points to software or a driver, not a firmware freeze.";
 
+static const std::string kInconclusiveSummary =
+    "The PC stalled, but there was not enough evidence to say which cores stopped.";
+
+// Windows kept recording during the stall, except where every core stopped.
 static SystemStallAnalysis analysis_with(StallVerdict verdict) {
     SystemStallAnalysis a;
     a.stall = stall_ending_now(188.0);
@@ -209,7 +213,7 @@ static SystemStallAnalysis analysis_with(StallVerdict verdict) {
     a.verdict = verdict;
     a.samples_working = true;
     a.beat_silence_ms = 180.0;
-    a.event_silence_ms = 170.0;
+    a.event_silence_ms = verdict == StallVerdict::ALL_CORES_SILENT ? 170.0 : 8.0;
     a.baseline_event_silence_ms = 6.0;
     a.cores.resize(2);
     a.cores[1] = {true, true, 3, 7, 181.0};
@@ -239,6 +243,13 @@ static DiagnosticReport correlate_stall(uint64_t end_qpc, const SystemStallAnaly
 
 static DiagnosticReport correlate_stall(const SystemStallAnalysis& a, const std::vector<EtwEventRecord>& events = {}) {
     return correlate_stall(a.stall.end_qpc, &a, events);
+}
+
+static Diagnosis find_diagnosis(const DiagnosticReport& r, const std::string& hypothesis) {
+    const auto it = std::find_if(r.diagnoses.begin(), r.diagnoses.end(),
+                                 [&](const Diagnosis& d) { return d.hypothesis == hypothesis; });
+    STUTTO_ASSERT(it != r.diagnoses.end());
+    return *it;
 }
 
 static void test_diagnosis_all_cores_silent() {
@@ -285,11 +296,13 @@ static void check_no_blackout_claim(const SystemStallAnalysis& a, bool pass_anal
 
     const DiagnosticReport with_dpc = correlate_stall(end, analysis, {dpc_before(end, 100.0, 4500)});
     STUTTO_ASSERT(with_dpc.diagnoses.size() == 2);
-    STUTTO_ASSERT(with_dpc.diagnoses[0].hypothesis == "dpc_isr_spike");
-    STUTTO_ASSERT(with_dpc.diagnoses[1].hypothesis == "system_stall_unexplained");
+    STUTTO_ASSERT(with_dpc.diagnoses[0].hypothesis == "system_stall_unexplained");
+    STUTTO_ASSERT(with_dpc.diagnoses[0].rank == 1);
+    STUTTO_ASSERT(with_dpc.diagnoses[0].confidence == 0.30);
+    STUTTO_ASSERT(with_dpc.diagnoses[0].summary == summary);
+    STUTTO_ASSERT(with_dpc.diagnoses[1].hypothesis == "dpc_isr_spike");
     STUTTO_ASSERT(with_dpc.diagnoses[1].rank == 2);
-    STUTTO_ASSERT(with_dpc.diagnoses[1].confidence == 0.30);
-    STUTTO_ASSERT(with_dpc.diagnoses[1].summary == summary);
+    STUTTO_ASSERT(with_dpc.attribution == AttributionTag::UNKNOWN);
     for (const Diagnosis& d : with_dpc.diagnoses) {
         STUTTO_ASSERT(d.hypothesis != "system_wide_execution_blackout");
         STUTTO_ASSERT(d.hypothesis != "unprofiled_hardware_or_smi_stall");
@@ -298,15 +311,70 @@ static void check_no_blackout_claim(const SystemStallAnalysis& a, bool pass_anal
 
 static void test_diagnosis_other_verdicts() {
     std::cout << "[TEST] No other verdict claims that every core stopped...\n";
-    const std::string inconclusive = "The PC stalled, but there was not enough evidence to say which cores stopped.";
     check_no_blackout_claim(analysis_with(StallVerdict::INTERRUPTS_RUNNING), true, kInterruptsSummary);
     check_no_blackout_claim(analysis_with(StallVerdict::SOME_CORES_SILENT), true,
                             "Some CPU cores stopped responding while others kept running.");
     check_no_blackout_claim(analysis_with(StallVerdict::CORES_ACTIVE), true,
                             "Stuttometer was held up, but every CPU core kept running.");
-    check_no_blackout_claim(analysis_with(StallVerdict::INCONCLUSIVE), true, inconclusive);
+    check_no_blackout_claim(analysis_with(StallVerdict::INCONCLUSIVE), true, kInconclusiveSummary);
     // Without an analysis nothing is known.
-    check_no_blackout_claim(analysis_with(StallVerdict::ALL_CORES_SILENT), false, inconclusive);
+    check_no_blackout_claim(analysis_with(StallVerdict::ALL_CORES_SILENT), false, kInconclusiveSummary);
+}
+
+// The report's text about a 188 ms stall with these measurements.
+static std::string stall_text(StallVerdict verdict, bool heartbeat_on, double event_silence_ms, double baseline_ms) {
+    SystemStallAnalysis a = analysis_with(verdict);
+    a.heartbeat_on = heartbeat_on;
+    a.event_silence_ms = event_silence_ms;
+    a.baseline_event_silence_ms = baseline_ms;
+    return correlate_stall(a).diagnoses[0].summary;
+}
+
+static void test_held_up_text() {
+    std::cout << "[TEST] The text when interrupts kept running...\n";
+    const auto text = [](bool heartbeat_on, double event_silence_ms, double baseline_ms) {
+        return stall_text(StallVerdict::INTERRUPTS_RUNNING, heartbeat_on, event_silence_ms, baseline_ms);
+    };
+    for (const double baseline_ms : {0.0, 6.0, 450.0}) {  // changes nothing here
+        // Exactly half the stall is not yet a long silence.
+        for (const double silence_ms : {8.0, 94.0}) {
+            STUTTO_ASSERT(text(true, silence_ms, baseline_ms) ==
+                "Programs were held up on every core, but Windows was still handling interrupts. "
+                "This points to software or a driver, not a firmware freeze.");
+            STUTTO_ASSERT(text(false, silence_ms, baseline_ms) ==
+                "Stuttometer was held up, but Windows was still handling interrupts. "
+                "The core heartbeat was off, so it is not known whether other programs were held up.");
+        }
+        STUTTO_ASSERT(text(true, 94.1, baseline_ms) ==
+            "Programs were held up on every core. Windows recorded nothing for 94 ms of that time, "
+            "so a firmware freeze cannot be ruled out.");
+        STUTTO_ASSERT(text(true, 166.6, baseline_ms) ==
+            "Programs were held up on every core. Windows recorded nothing for 167 ms of that time, "
+            "so a firmware freeze cannot be ruled out.");
+        STUTTO_ASSERT(text(false, 166.6, baseline_ms) ==
+            "Stuttometer was held up, and Windows recorded nothing for 167 ms of that time. "
+            "The core heartbeat was off, so it is not known whether other programs were held up.");
+    }
+}
+
+static void test_blackout_text() {
+    std::cout << "[TEST] The text when every core stopped...\n";
+    const auto text = [](bool heartbeat_on, double baseline_ms) {
+        return stall_text(StallVerdict::ALL_CORES_SILENT, heartbeat_on, 188.0, baseline_ms);
+    };
+    // Exactly half the stall is not yet quiet, and 0 means that it was not measured.
+    for (const double baseline_ms : {0.0, 6.0, 94.0}) {
+        STUTTO_ASSERT(text(true, baseline_ms) == kBlackoutSummary);
+        STUTTO_ASSERT(text(false, baseline_ms) ==
+                      kBlackoutSummary + " The core heartbeat was off, so this is less certain.");
+    }
+    for (const double baseline_ms : {94.1, 450.0}) {
+        STUTTO_ASSERT(text(true, baseline_ms) ==
+                      kBlackoutSummary + " Windows was also quiet before the stall, so this is less certain.");
+        STUTTO_ASSERT(text(false, baseline_ms) ==
+                      kBlackoutSummary + " The core heartbeat was off, and Windows was also quiet before the stall, "
+                                         "so this is less certain.");
+    }
 }
 
 static std::string summary_with_busiest(uint32_t pid, double share) {
@@ -327,7 +395,7 @@ static void test_diagnosis_names_busiest_program() {
     // Rounds to 25%, but is below it.
     STUTTO_ASSERT(summary_with_busiest(4, 0.249) == kInterruptsSummary);
 
-    // Another finding comes first, but does not hide the program.
+    // Another finding does not hide the program.
     SystemStallAnalysis a = analysis_with(StallVerdict::INTERRUPTS_RUNNING);
     a.busiest.resize(1);
     a.busiest[0].pid = 4;
@@ -335,42 +403,93 @@ static void test_diagnosis_names_busiest_program() {
     const uint64_t end = a.stall.end_qpc;
     const DiagnosticReport r = correlate_stall(a, {dpc_before(end, 100.0, 4500)});
     STUTTO_ASSERT(r.diagnoses.size() == 2);
-    STUTTO_ASSERT(r.diagnoses[0].hypothesis == "dpc_isr_spike");
-    STUTTO_ASSERT(r.diagnoses[1].summary ==
+    STUTTO_ASSERT(r.diagnoses[1].hypothesis == "dpc_isr_spike");
+    STUTTO_ASSERT(r.diagnoses[0].summary ==
                   kInterruptsSummary + " Most active program: System (60% of CPU samples).");
-}
-
-static void test_stall_details_come_last() {
-    std::cout << "[TEST] The stall details come after findings that score even lower...\n";
-    const SystemStallAnalysis a = analysis_with(StallVerdict::INCONCLUSIVE);
-    EtwEventRecord paging{};
-    paging.category = static_cast<uint16_t>(EventCategory::DXGKRNL_VRAM_PAGING);
-    paging.flags = EventFlags::VRAM_DEMOTED_COMMITMENT;
-    paging.auxiliary_data = 8ULL * 1024 * 1024;
-    paging.pid = 200;
-    paging.qpc_timestamp = a.stall.end_qpc - ticks(1000.0);
-
-    // The engine never sets a target for a stall; here it pushes the paging score below 0.30.
-    TriggerInfo t{};
-    t.source = TriggerSource::SYSTEM_STALL;
-    t.duration_ms = 188.0;
-    t.trigger_timestamp_qpc = a.stall.end_qpc;
-    t.target_pid = 100;
-    CorrelateOptions options;
-    options.system_stall = &a;
-    const DriverSymbolResolver resolver;
-    const DiagnosticReport r = CorrelationEngine(resolver).correlate({paging}, t, get_qpc_frequency(), options);
-    STUTTO_ASSERT(r.diagnoses.size() == 2);
-    STUTTO_ASSERT(r.diagnoses[0].hypothesis == "vram_exhaustion_paging_stall");
-    STUTTO_ASSERT(r.diagnoses[0].confidence < 0.30);
-    STUTTO_ASSERT(r.diagnoses[1].hypothesis == "system_stall_unexplained");
-    STUTTO_ASSERT(r.diagnoses[1].rank == 2);
 }
 
 static EtwEventRecord on_core(EtwEventRecord r, uint8_t core, EventCategory category) {
     r.cpu_index = core;
     r.category = static_cast<uint16_t>(category);
     return r;
+}
+
+static bool order_is(const DiagnosticReport& r, const std::vector<std::string>& hypotheses) {
+    if (r.diagnoses.size() != hypotheses.size()) return false;
+    for (size_t i = 0; i < hypotheses.size(); ++i) {
+        if (r.diagnoses[i].hypothesis != hypotheses[i] || r.diagnoses[i].rank != i + 1) return false;
+    }
+    return true;
+}
+
+static void test_stall_details_come_first() {
+    std::cout << "[TEST] The stall details come before findings that may be effects of the stall...\n";
+    const SystemStallAnalysis a = analysis_with(StallVerdict::INTERRUPTS_RUNNING);
+    const uint64_t end = a.stall.end_qpc;
+    const auto check = [&](const SystemStallAnalysis* analysis, const EtwEventRecord& event, const char* finding) {
+        const DiagnosticReport r = correlate_stall(end, analysis, {event});
+        STUTTO_ASSERT(order_is(r, {"system_stall_unexplained", finding}));
+        STUTTO_ASSERT(r.diagnoses[1].confidence > r.diagnoses[0].confidence);
+        STUTTO_ASSERT(r.attribution == AttributionTag::UNKNOWN);
+        STUTTO_ASSERT(r.attribution_process == "Unknown" && r.attribution_pid == 0);
+    };
+
+    // A disk read in progress takes as long as the stall does.
+    EtwEventRecord disk_read = dpc_before(end + ticks(1.0), 0.0, 190'000);
+    disk_read.category = static_cast<uint16_t>(EventCategory::DISK);
+    check(&a, disk_read, "disk_io_stall");
+
+    // A long driver call that ended before the stall.
+    check(&a, dpc_before(end, 200.0, 180'000), "dpc_isr_spike");
+
+    // A long driver call inside the stall, but Windows recorded nothing for most of it, or that is not known.
+    const EtwEventRecord long_call = dpc_before(end, 2.0, 180'000);
+    SystemStallAnalysis silent = a;
+    silent.event_silence_ms = 170.0;
+    check(&silent, long_call, "dpc_isr_spike");
+    check(nullptr, long_call, "dpc_isr_spike");
+
+    // The findings after the details keep their order.
+    EtwEventRecord allocation = dpc_before(end, 0.0, 10'000);
+    allocation.category = static_cast<uint16_t>(EventCategory::MEM_PHYSICAL_ALLOC);
+    allocation.auxiliary_data = 32ULL * 1024 * 1024;
+    const EtwEventRecord short_call = dpc_before(end, 100.0, 1500);
+    STUTTO_ASSERT(order_is(correlate_stall(a, {short_call, allocation}),
+        {"system_stall_unexplained", "physical_memory_allocation_latency", "dpc_isr_spike"}));
+    STUTTO_ASSERT(order_is(correlate_stall(a, {long_call, allocation}),
+        {"dpc_isr_spike", "system_stall_unexplained", "physical_memory_allocation_latency"}));
+}
+
+static void test_driver_call_ranking_limits() {
+    std::cout << "[TEST] A driver call comes first from half of the stall...\n";
+    SystemStallAnalysis a = analysis_with(StallVerdict::INTERRUPTS_RUNNING);
+    const uint64_t end = a.stall.end_qpc;
+    const auto call_is_first = [&](double ms_before_end, uint32_t duration_us) {
+        const DiagnosticReport r = correlate_stall(a, {dpc_before(end + ticks(6.0), 6.0 + ms_before_end, duration_us)});
+        STUTTO_ASSERT(r.diagnoses.size() == 2);
+        const bool first = r.diagnoses[0].hypothesis == "dpc_isr_spike";
+        STUTTO_ASSERT(r.attribution == (first ? AttributionTag::EXTERNAL_CONTENTION : AttributionTag::UNKNOWN));
+        return first;
+    };
+    STUTTO_ASSERT(call_is_first(2.0, 94'000));
+    STUTTO_ASSERT(!call_is_first(2.0, 93'999));
+    // Only the time inside the stall counts, at either end of it.
+    STUTTO_ASSERT(call_is_first(-6.0, 100'000));
+    STUTTO_ASSERT(!call_is_first(-6.0, 99'999));
+    STUTTO_ASSERT(call_is_first(94.0, 180'000));
+    STUTTO_ASSERT(!call_is_first(95.0, 180'000));
+
+    // Windows may be silent for half of the stall.
+    a.event_silence_ms = 94.0;
+    STUTTO_ASSERT(call_is_first(2.0, 180'000));
+    a.event_silence_ms = 94.1;
+    STUTTO_ASSERT(!call_is_first(2.0, 180'000));
+
+    // Nothing comes before a blackout.
+    a = analysis_with(StallVerdict::ALL_CORES_SILENT);
+    a.stall.end_qpc = end;
+    STUTTO_ASSERT(order_is(correlate_stall(a, {dpc_before(end, 2.0, 180'000)}),
+                           {"system_wide_execution_blackout", "dpc_isr_spike"}));
 }
 
 static void test_longest_driver_call_comes_first() {
@@ -396,7 +515,7 @@ static void test_longest_driver_call_comes_first() {
     // A long call that ended before the stall does not come before a short one inside it.
     const EtwEventRecord earlier = on_core(dpc_before(end, 500.0, 180'000), 5, EventCategory::DPC);
     const EtwEventRecord inside = on_core(dpc_before(end, 100.0, 3000), 3, EventCategory::DPC);
-    STUTTO_ASSERT(correlate_stall(a, {earlier, inside}).diagnoses[0].evidence[0].cpu_core == 3);
+    STUTTO_ASSERT(find_diagnosis(correlate_stall(a, {earlier, inside}), "dpc_isr_spike").evidence[0].cpu_core == 3);
 }
 
 static void test_stall_diagnosis_has_no_core() {
@@ -405,7 +524,8 @@ static void test_stall_diagnosis_has_no_core() {
     const uint64_t end = a.stall.end_qpc;
 
     const auto dpc_on = [&](uint8_t core) {
-        return correlate_stall(a, {on_core(dpc_before(end, 50.0, 4500), core, EventCategory::DPC)}).diagnoses[0];
+        const EtwEventRecord call = on_core(dpc_before(end, 50.0, 4500), core, EventCategory::DPC);
+        return find_diagnosis(correlate_stall(a, {call}), "dpc_isr_spike");
     };
     STUTTO_ASSERT(dpc_on(0).confidence == dpc_on(5).confidence);
     STUTTO_ASSERT(dpc_on(0).factors.core_affinity_match == 0.5);
@@ -414,10 +534,9 @@ static void test_stall_diagnosis_has_no_core() {
     const EtwEventRecord shorter = on_core(dpc_before(end, 10.0, 20'000), 0, EventCategory::CSWITCH);
     const EtwEventRecord longer = on_core(dpc_before(end, 10.0, 100'000), 5, EventCategory::CSWITCH);
     for (const auto& events : {std::vector{shorter, longer}, std::vector{longer, shorter}}) {
-        const Diagnosis top = correlate_stall(a, events).diagnoses[0];
-        STUTTO_ASSERT(top.hypothesis == "context_switch_interference");
-        STUTTO_ASSERT(top.evidence[0].cpu_core == 5);
-        STUTTO_ASSERT(top.factors.core_affinity_match == 0.4);
+        const Diagnosis preemption = find_diagnosis(correlate_stall(a, events), "context_switch_interference");
+        STUTTO_ASSERT(preemption.evidence[0].cpu_core == 5);
+        STUTTO_ASSERT(preemption.factors.core_affinity_match == 0.4);
     }
 }
 
@@ -425,6 +544,7 @@ static void test_stall_json() {
     std::cout << "[TEST] The system_stall section of the JSON report...\n";
     const JsonReporter reporter;
     SystemStallAnalysis a = analysis_with(StallVerdict::INTERRUPTS_RUNNING);
+    a.event_silence_ms = 170.0;
     nlohmann::json j = reporter.to_json(correlate_stall(a), false);
     STUTTO_ASSERT(j["schema_version"] == "1.7");
     STUTTO_ASSERT(j["trigger"]["source"] == "SYSTEM_STALL");
@@ -1857,8 +1977,11 @@ int main() {
     test_engine_stall_losing_its_claim_is_not_suppressed();
     test_diagnosis_all_cores_silent();
     test_diagnosis_other_verdicts();
+    test_held_up_text();
+    test_blackout_text();
     test_diagnosis_names_busiest_program();
-    test_stall_details_come_last();
+    test_stall_details_come_first();
+    test_driver_call_ranking_limits();
     test_longest_driver_call_comes_first();
     test_stall_diagnosis_has_no_core();
     test_stall_json();
