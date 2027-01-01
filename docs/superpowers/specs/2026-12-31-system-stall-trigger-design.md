@@ -143,7 +143,7 @@ real captures.
 
 - `all_cores_silent` adds the hypothesis `system_wide_execution_blackout`: "All CPU cores stopped at once. A firmware
   interrupt (SMI) or hypervisor stall is likely."
-- Otherwise the existing hypotheses rank as they do now, with a stall-specific summary if none fit. The existing
+- Otherwise the existing hypotheses rank as they do now, and a stall-specific summary is always listed after them. The existing
   "unprofiled hardware or SMI" fallback must not claim a firmware stall when cores were active.
 
 ### Naming the busy program

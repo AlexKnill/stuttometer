@@ -63,7 +63,7 @@ Release), and the final commit of each task must pass on `system-stall-trigger` 
 
 **Interfaces:**
 - Produces: `TriggerSource::SYSTEM_STALL = 7`, string `"SYSTEM_STALL"`, display name `"System stall"`.
-- Produces: display names for hypotheses `system_wide_execution_blackout` ("All CPU cores stopped") and `system_stall_unexplained` ("System stall, cause unknown").
+- Produces: display names for hypotheses `system_wide_execution_blackout` ("All CPU cores stopped") and `system_stall_unexplained` ("System stall details").
 
 - [ ] **Step 1: Write the failing tests.** `tests/test_system_stall.cpp` follows the layout of `tests/test_id_remapper.cpp`. Put tests that need `stuttometer_core` inside `#ifdef _WIN32` so the pure tests also build on Linux.
 
@@ -278,7 +278,7 @@ public:
   - It is accepted when a target process is set and `min_report_severity` is `DANGER`.
   - **Same freeze, audio first:** after `on_audio_glitch` is taken, `on_system_stall` returns false and `suppressed_trigger_count()` does not change. After the audio report completes and the cooldown ends, the same stall returns true.
   - `ALL_CORES_SILENT`: the first diagnosis is `system_wide_execution_blackout`, even when the window also holds a 4.5 ms DPC, and its summary is exactly `All CPU cores stopped at once. A firmware interrupt (SMI) or hypervisor stall is likely.`
-  - Every other verdict: no diagnosis is `system_wide_execution_blackout` or `unprofiled_hardware_or_smi_stall`. With no other evidence the first diagnosis is `system_stall_unexplained`.
+  - Every other verdict: no diagnosis is `system_wide_execution_blackout` or `unprofiled_hardware_or_smi_stall`. `system_stall_unexplained` is always listed, so its summary is never hidden by another finding. With no other evidence it comes first. With a 4.5 ms DPC in the window, the DPC diagnosis comes first.
   - JSON: `schema_version == "1.7"`. `system_stall` has `gap_ms`, `start_qpc`, `end_qpc`, `verdict`, `reason`, `heartbeat_on`, `samples_working`, `beat_silence_ms`, `event_silence_ms`, `baseline_event_silence_ms`, and `cores[]` with `core`, `judged`, `stopped`, `beats`, `samples`, `longest_gap_ms`. `beat_silence_ms` is null when the heartbeat was off or no core was judged. `event_silence_ms` and `baseline_event_silence_ms` are null for the reasons `kernel_trace_off` and `events_late`. Other triggers have no `system_stall` key.
   - `busiest[]` in the same section has `pid`, `process`, `samples`, `share_pct`. With redaction on, the pid is remapped and the name is handled as the evidence list handles `pid` and process names.
   - `interrupts_running` with a program at 60%: the summary ends with ` Most active program: NAME (60% of CPU samples).` At 24% it has no such sentence.
