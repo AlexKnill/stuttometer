@@ -231,11 +231,11 @@ Detection:
   --judder-swing-ratio FLOAT      Judder cadence swing threshold ratio (preset-dependent, balanced: 0.50) [0.1 - 1]
   --transition-salience, --no-transition-salience
                                   Suppress loading-screen & state-transition stutters from OSD and benchmark totals (default: disabled)
-  --audio-trigger, --no-audio     Enable/disable audio glitch trigger (default: enabled)
   --system-stall, --no-system-stall
                                   Enable/disable system stall detection (default: enabled)
   --core-heartbeat, --no-core-heartbeat
                                   Enable/disable the core heartbeat and CPU samples that explain system stalls (default: enabled)
+  --audio-trigger, --no-audio     Enable/disable audio glitch trigger (default: enabled)
 
 Thresholds:
   --dpc-threshold-us INT          DPC anomaly threshold in microseconds (default: 1000) [100 - 50000]
@@ -292,7 +292,7 @@ Settings can be loaded from a JSON configuration file using `-c, --config <path>
 
 Stuttometer supports real-time event streaming via `--dump-events <path|- >`:
 - **Stdout Streaming (`--dump-events -`):** Emits newline-delimited JSON (NDJSON) to standard output. When active, all non-event diagnostic logging is redirected to `stderr`, and stdout is set to binary mode. Can be combined with `--output-dir <dir>` to capture per-trigger reports to disk while streaming raw events.
-- **CPU Samples:** While the core heartbeat is on, the `--dump-events` output also contains CPU samples.
+- **CPU Samples:** The `--dump-events` output also contains CPU samples, but only while stall detection and the core heartbeat are on and the tier is not `minimal`.
 - **Categorized Event Stream:** The stream captures all actionable stall categories (DXGI presents, DxgKrnl MMIOFlip/flip events, audio glitches, DPC/ISR spikes, Disk I/O, context switches, DWM glitches, page faults, CPU throttling, antimalware scans, D3D12 PSO compilation, VRAM paging, and kernel memory allocations). High-frequency non-stall API trace events (such as per-draw D3D12 calls) are filtered to ensure high signal-to-noise ratio and zero consumer ring buffer saturation.
 - **Filtered Trigger Diagnostics (`cat: "TRIGGER_FILTERED"`):** Sub-threshold triggers (below `--min-report-severity` or dropped by vblank floors) are recorded into a dedicated lock-free MPSC ring and streamed as category 20 (`TRIGGER_FILTERED`), enabling empirical tuning and calibration without state-machine report noise.
 - **NDJSON Schema (v3):**

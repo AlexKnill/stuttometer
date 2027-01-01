@@ -615,7 +615,7 @@ static void handle_new_report(
 
     if (report->trigger.source == TriggerSource::AUDIO_GLITCH) {
         g_session_audio_count++;
-    } else if (report->trigger.source != TriggerSource::SYSTEM_STALL) {
+    } else {
         g_session_stutter_count++;
     }
 

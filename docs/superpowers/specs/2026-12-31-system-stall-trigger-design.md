@@ -176,7 +176,8 @@ the driver findings in the same report matter too.
   the end time and the duration.
 - Reports gain a `system_stall` section: gap, start and end time, verdict, reason, longest silence of all beats and of
   all activity, whether samples were working, and per core the beat count, sample count and longest gap. The report schema goes from 1.6 to 1.7.
-- Stalls are left out of the session's stutter counts for now, so they do not distort frame statistics.
+- Stalls are left out of the Session Summary for now, so they do not distort frame statistics. The "Events" figure in the
+  status bar includes them.
 - The capture window for this trigger is the gap plus 1 second, up to 6 seconds.
 
 ### Running overnight
