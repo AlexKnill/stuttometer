@@ -217,18 +217,26 @@ struct IgnoredPause {
     double duration_ms{0.0};
 };
 
+// The warning when the stall detector could not start. Without it, only_system_stalls has no effect.
+constexpr std::string_view stall_detector_warning(bool only_system_stalls) noexcept {
+    return only_system_stalls
+        ? "[STALL] Warning: The system stall detector could not start. System stalls will not be reported. "
+          "All other reports are back on, although only system stalls were asked for.\n"
+        : "[STALL] Warning: The system stall detector could not start. System stalls will not be reported.\n";
+}
+
 // Stall detection for one capture. It belongs to the session loop: create it once the capture runs, and call
 // stop() before the capture ends.
 class StallWatch {
 public:
-    StallWatch(EtwSessionManager& session_mgr, uint64_t qpc_freq, bool core_heartbeat)
+    // only_system_stalls changes only the warning. The session loop switches the other reports back on.
+    StallWatch(EtwSessionManager& session_mgr, uint64_t qpc_freq, bool core_heartbeat, bool only_system_stalls = false)
         : session_mgr_(session_mgr), qpc_freq_(qpc_freq), monitor_(qpc_freq, core_heartbeat)
     {
         record_loss();  // before the monitor starts, so that losses during an early stall count
         monitor_.start();
         if (!started()) {
-            std::osyncstream(std::cerr) << "[STALL] Warning: The system stall detector could not start. "
-                                        << "System stalls will not be reported.\n";
+            std::osyncstream(std::cerr) << stall_detector_warning(only_system_stalls);
         }
     }
 

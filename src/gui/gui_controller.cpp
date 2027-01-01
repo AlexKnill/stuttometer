@@ -826,7 +826,7 @@ void GuiController::session_worker_loop(GuiConfig config) {
     auto last_refresh_query_tp = std::chrono::steady_clock::now();
     std::optional<session_helpers::StallWatch> stall_watch;  // empty when detection is off
     if (config.enable_system_stall) {
-        stall_watch.emplace(*session_mgr, qpc_freq, core_heartbeat);
+        stall_watch.emplace(*session_mgr, qpc_freq, core_heartbeat, config.only_system_stalls);
         if (!stall_watch->started()) engine_ptr->set_only_system_stalls(false);  // or nothing would be reported
     }
 

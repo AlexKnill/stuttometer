@@ -563,45 +563,87 @@ static void test_partly_silent_text() {
 static void test_text_when_the_cores_were_idle() {
     std::cout << "[TEST] The text when the cores had little to do during the stall...\n";
     const std::string idle =
-        "Stuttometer could not run, but the CPU was mostly idle and Windows was still handling interrupts. "
+        "Stuttometer could not run, but the CPU seems to have been mostly idle and Windows was still handling interrupts. "
         "Either Stuttometer itself was paused, or Windows woke programs late. This does not look like a firmware freeze.";
     const std::string idle_partly =
-        "Stuttometer could not run for at least part of the stall, but the CPU was mostly idle and Windows was still "
-        "handling interrupts.";
+        "Stuttometer could not run for at least part of the stall, but the CPU seems to have been mostly idle and "
+        "Windows was still handling interrupts.";
     const std::string busy_partly =
         "Programs were held up on every core for at least part of the stall, but Windows was still handling interrupts.";
     const std::string busiest = " Most active program: System (60% of CPU samples).";
 
-    // A stall of 5 s on 12 cores. One core took all the samples, which the others count against.
+    // A stall of 5 s on 12 cores that share the samples evenly. The busiest program is below the limit for one core.
     const auto stall = [](StallVerdict verdict, uint32_t samples) {
         SystemStallAnalysis a = analysis_with(verdict);
         a.gap_ms = 5000.0;
         a.beat_silence_ms = 4990.0;
         a.cores.assign(12, {true, true, 0, 0, 4990.0});
-        a.cores[3].samples = samples;
+        for (uint32_t i = 0; i < 12; ++i) a.cores[i].samples = samples / 12 + (i < samples % 12 ? 1 : 0);
         a.busiest.resize(1);
         a.busiest[0].pid = 4;
+        a.busiest[0].samples = std::min(samples * 6 / 10, 2499u);
         a.busiest[0].share = 0.60;
         return a;
     };
     const auto text = [](const SystemStallAnalysis& a) { return correlate_stall(a).diagnoses[0].summary; };
 
-    // The full rate is 60,000 samples. Half of it is not idle, and then the busiest program is named.
-    for (const uint32_t samples : {0u, 3000u, 29'999u}) {
+    // Events were silent for 8 ms, so the full rate is 4992 * 12 = 59,904 samples. Half of it is not idle, and then the
+    // busiest program is named.
+    for (const uint32_t samples : {0u, 3000u, 29'951u}) {
         STUTTO_ASSERT(text(stall(StallVerdict::INTERRUPTS_RUNNING, samples)) == idle);
         STUTTO_ASSERT(text(stall(StallVerdict::SOME_CORES_SILENT, samples)) == idle_partly);
         STUTTO_ASSERT(text(stall(StallVerdict::CORES_ACTIVE, samples)) == idle_partly);
     }
-    for (const uint32_t samples : {30'000u, 30'001u, 60'000u}) {
+    for (const uint32_t samples : {29'952u, 29'953u, 59'904u}) {
         STUTTO_ASSERT(text(stall(StallVerdict::INTERRUPTS_RUNNING, samples)) == kInterruptsSummary + busiest);
         STUTTO_ASSERT(text(stall(StallVerdict::SOME_CORES_SILENT, samples)) == busy_partly);
         STUTTO_ASSERT(text(stall(StallVerdict::CORES_ACTIVE, samples)) == busy_partly);
     }
 
-    // The samples of all cores count together.
-    SystemStallAnalysis spread = stall(StallVerdict::INTERRUPTS_RUNNING, 0);
-    for (CoreStallInfo& core : spread.cores) core.samples = 2500;
-    STUTTO_ASSERT(text(spread) == kInterruptsSummary + busiest);
+    // One core that was busy for half of the stall is enough for the usual text, whatever the others did.
+    for (const auto& [verdict, usual, idle_text] : {
+             std::tuple{StallVerdict::INTERRUPTS_RUNNING, kInterruptsSummary + busiest, idle},
+             std::tuple{StallVerdict::SOME_CORES_SILENT, busy_partly, idle_partly},
+             std::tuple{StallVerdict::CORES_ACTIVE, busy_partly, idle_partly}}) {
+        SystemStallAnalysis a = stall(verdict, 0);
+        a.cores[3].samples = 2499;
+        STUTTO_ASSERT(text(a) == idle_text);
+        a.cores[3].samples = 2500;
+        STUTTO_ASSERT(text(a) == usual);
+        for (size_t i = 0; i < 5; ++i) a.cores[i].samples = 5000;
+        STUTTO_ASSERT(text(a) == usual);
+    }
+
+    // So is one program that ran for that long on several cores in turn.
+    SystemStallAnalysis moving = stall(StallVerdict::INTERRUPTS_RUNNING, 3000);
+    moving.busiest[0].samples = 2499;
+    STUTTO_ASSERT(text(moving) == idle);
+    moving.busiest[0].samples = 2500;
+    STUTTO_ASSERT(text(moving) == kInterruptsSummary + busiest);
+
+    // No samples can arrive while Windows records nothing. Here every core was 90% busy for the other 97 ms.
+    SystemStallAnalysis part_silent = stall(StallVerdict::CORES_ACTIVE, 12 * 87);
+    part_silent.gap_ms = 188.0;
+    part_silent.event_silence_ms = 91.0;
+    part_silent.beat_silence_ms = 180.0;
+    STUTTO_ASSERT(text(part_silent) == busy_partly);
+    part_silent.verdict = StallVerdict::INTERRUPTS_RUNNING;
+    part_silent.busiest.clear();
+    STUTTO_ASSERT(text(part_silent) == kInterruptsSummary);
+
+    // Measured on a real PC while only Stuttometer was suspended.
+    SystemStallAnalysis measured = stall(StallVerdict::INTERRUPTS_RUNNING, 0);
+    measured.gap_ms = 4962.457;
+    measured.event_silence_ms = 5.8187;
+    const uint32_t core_samples[] = {240, 111, 84, 59, 525, 627, 449, 565, 67, 57, 240, 202};
+    for (size_t i = 0; i < 12; ++i) measured.cores[i].samples = core_samples[i];
+    measured.busiest.resize(2);
+    measured.busiest[0].samples = 488;
+    measured.busiest[0].share = 488.0 / 3226.0;
+    measured.busiest[1].pid = 8;
+    measured.busiest[1].samples = 403;
+    measured.busiest[1].share = 403.0 / 3226.0;
+    STUTTO_ASSERT(text(measured) == idle);
 
     // Without working samples or the heartbeat, nobody knows whether the cores were idle.
     for (const auto& [verdict, usual] : {std::pair{StallVerdict::INTERRUPTS_RUNNING, kInterruptsSummary + busiest},
@@ -1001,6 +1043,15 @@ static void test_offer_next_stall() {
     STUTTO_ASSERT(session_helpers::offer_next_stall(queue, engine));
     STUTTO_ASSERT(!queue.peek());
     STUTTO_ASSERT(engine.current_state() == TriggerState::COLLECTING_POST);
+}
+
+static void test_stall_detector_warning() {
+    std::cout << "[TEST] The warning when the detector could not start...\n";
+    const std::string usual =
+        "[STALL] Warning: The system stall detector could not start. System stalls will not be reported.";
+    STUTTO_ASSERT(session_helpers::stall_detector_warning(false) == usual + "\n");
+    STUTTO_ASSERT(session_helpers::stall_detector_warning(true) ==
+                  usual + " All other reports are back on, although only system stalls were asked for.\n");
 }
 
 static void test_stall_watch_poll() {
@@ -2490,6 +2541,7 @@ int main() {
     test_monitor_without_heartbeat();
     test_monitor_stop_is_always_safe();
     test_offer_next_stall();
+    test_stall_detector_warning();
     test_stall_watch_poll();
     test_analyze_captured_stall();
     test_sampled_profile_event();
