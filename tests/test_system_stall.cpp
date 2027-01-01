@@ -1,4 +1,5 @@
 #include "test_common.hpp"
+#include "stuttometer/internal/etw_kernel_opcodes.hpp"
 #include "stuttometer/internal/system_stall_monitor.hpp"
 #include "stuttometer/system_stall.hpp"
 #include <algorithm>
@@ -14,9 +15,12 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include "test_alloc_guard.hpp"
 #include "stuttometer/correlator.hpp"
+#include "stuttometer/flight_recorder.hpp"
 #include "stuttometer/internal/display_strings.hpp"
 #include "stuttometer/internal/redaction_utils.hpp"
+#include "stuttometer/internal/session_helpers.hpp"
 #include "stuttometer/json_reporter.hpp"
 #include "stuttometer/privilege_utils.hpp"
 #include "stuttometer/session_benchmark.hpp"
@@ -578,7 +582,225 @@ static void test_monitor_stop_is_always_safe() {
     monitor.stop();
     monitor.stop();
 }
+
+static void test_offer_next_stall() {
+    std::cout << "[TEST] Queued stalls are offered one at a time...\n";
+    TriggerEngine engine(TriggerConfig{}, get_qpc_frequency());
+    SystemStallQueue queue;
+    session_helpers::offer_next_stall(queue, engine);  // empty: nothing to take
+    STUTTO_ASSERT(engine.current_state() == TriggerState::ARMED);
+
+    const SystemStall first = stall_ending_now(188.0);
+    const SystemStall second{first.end_qpc + ticks(10.0), first.end_qpc + ticks(70.0)};
+    STUTTO_ASSERT(queue.push(first) && queue.push(second));
+
+    // One call takes only the first, and the second waits while the engine is busy.
+    session_helpers::offer_next_stall(queue, engine);
+    STUTTO_ASSERT(queue.peek()->end_qpc == second.end_qpc);
+    session_helpers::offer_next_stall(queue, engine);
+    STUTTO_ASSERT(queue.peek()->end_qpc == second.end_qpc);
+    STUTTO_ASSERT(poll_report(engine).trigger.trigger_timestamp_qpc == first.end_qpc);
+
+    engine.on_report_completed(get_current_qpc(), /*skip_cooldown=*/true);
+    session_helpers::offer_next_stall(queue, engine);
+    STUTTO_ASSERT(!queue.peek());
+    STUTTO_ASSERT(poll_report(engine).trigger.trigger_timestamp_qpc == second.end_qpc);
+
+    // The engine never takes an empty stall, so it must not block the one behind it.
+    engine.on_report_completed(get_current_qpc(), /*skip_cooldown=*/true);
+    STUTTO_ASSERT(queue.push({first.end_qpc, first.end_qpc}) && queue.push(first));
+    session_helpers::offer_next_stall(queue, engine);
+    session_helpers::offer_next_stall(queue, engine);
+    STUTTO_ASSERT(!queue.peek());
+    STUTTO_ASSERT(engine.current_state() == TriggerState::COLLECTING_POST);
+}
+
+static TriggerInfo stall_trigger(uint64_t end_qpc, double duration_ms) {
+    TriggerInfo t{};
+    t.source = TriggerSource::SYSTEM_STALL;
+    t.reason = TriggerReason::SYSTEM_STALL;
+    t.duration_ms = duration_ms;
+    t.trigger_timestamp_qpc = end_qpc;
+    return t;
+}
+
+static void test_analyze_captured_stall() {
+    std::cout << "[TEST] A captured stall is rebuilt from its trigger...\n";
+    const uint64_t freq = get_qpc_frequency();
+    const uint64_t end = get_current_qpc();
+    const SystemStallMonitor idle(freq, true);
+    const std::vector<EtwEventRecord> events{dpc_before(end - ticks(5.0), 0.0, 10), dpc_before(end + ticks(5.0), 0.0, 10)};
+
+    for (const double gap_ms : {50.0, 188.0437, 5000.0}) {
+        const uint64_t start = end - ticks(gap_ms);
+        const double exact_ms = qpc_delta_to_ms(end - start, freq);
+        const SystemStallAnalysis a = session_helpers::analyze_captured_stall(
+            stall_trigger(end, exact_ms), start - ticks(1000.0), freq, idle, true, true, {}, 0, events);
+        STUTTO_ASSERT(a.stall.end_qpc == end);
+        STUTTO_ASSERT(std::abs(static_cast<int64_t>(a.stall.start_qpc - start)) <= static_cast<int64_t>(freq / 1'000'000));
+        STUTTO_ASSERT(a.heartbeat_on);
+        STUTTO_ASSERT(a.reason == StallReason::TOO_FEW_CORES);  // the evidence is complete, but no core has a beat
+    }
+
+    // Each kind of missing evidence is passed on.
+    const TriggerInfo t = stall_trigger(end, 188.0);
+    const uint64_t from = end - ticks(1188.0);
+    const auto reason = [&](const SystemStallMonitor& monitor, bool kernel_on, bool complete, LossCounts lost, uint64_t drops) {
+        return session_helpers::analyze_captured_stall(t, from, freq, monitor, kernel_on, complete, lost, drops, events).reason;
+    };
+    STUTTO_ASSERT(reason(idle, true, true, {1, 0}, 0) == StallReason::EVENTS_LOST);
+    STUTTO_ASSERT(reason(idle, true, true, {0, 1}, 0) == StallReason::EVENTS_LOST);
+    STUTTO_ASSERT(reason(idle, true, true, {}, 1) == StallReason::EVENTS_LOST);
+    STUTTO_ASSERT(reason(idle, false, true, {}, 0) == StallReason::KERNEL_TRACE_OFF);
+    STUTTO_ASSERT(reason(idle, true, false, {}, 0) == StallReason::EVENTS_LATE);
+
+    // A monitor that started during the second before the stall has no full baseline.
+    SystemStallMonitor late(freq, false);
+    late.start();
+    STUTTO_ASSERT(reason(late, true, true, {}, 0) == StallReason::WINDOW_CUT_SHORT);
+}
+
+static void test_sampled_profile_event() {
+    std::cout << "[TEST] A CPU sample belongs to the sampled thread...\n";
+    FlightRecorder recorder(1024);
+    TriggerEngine engine(TriggerConfig{}, get_qpc_frequency());
+    EtwSessionManager mgr(recorder, engine);
+    mgr.set_running_for_test(true);
+
+    constexpr uint8_t SAMPLED_PROFILE = 46;
+    uint64_t qpc = 1000;
+    const auto send = [&](const GUID& provider, uint8_t opcode, const void* data, size_t size) {
+        EVENT_RECORD ev{};
+        ev.EventHeader.ProviderId = provider;
+        ev.EventHeader.EventDescriptor.Opcode = opcode;
+        ev.EventHeader.TimeStamp.QuadPart = static_cast<LONGLONG>(++qpc);
+        ev.EventHeader.ProcessId = 4;
+        ev.EventHeader.ThreadId = 99;
+        ev.UserData = const_cast<void*>(data);
+        ev.UserDataLength = static_cast<USHORT>(size);
+        ev.UserContext = &mgr;
+        EtwSessionManager::on_event_record(&ev);
+    };
+    struct Sample { uint64_t address; uint32_t tid; uint32_t count; };
+    const Sample known{0x1111, 8484, 1};
+    const Sample idle{0x2222, 0, 1};
+    const Sample unknown{0x3333, 7777, 1};
+    const uint32_t thread_start[2] = {4242, 8484};
+    const uint64_t dpc[2] = {900, 0x4444};
+
+    send(THREAD_GUID, KERNEL_OPCODE_THREAD_START, thread_start, sizeof(thread_start));
+    {
+        const test::ScopedNoAllocGuard guard;
+        send(PERFINFO_MOF_GUID, SAMPLED_PROFILE, &known, sizeof(known));
+        send(PERFINFO_MOF_GUID, SAMPLED_PROFILE, &idle, sizeof(idle));
+        send(PERFINFO_MOF_GUID, SAMPLED_PROFILE, &unknown, sizeof(unknown));
+        STUTTO_ASSERT(!guard.detected());
+    }
+    send(PERFINFO_MOF_GUID, SAMPLED_PROFILE, &known, 7);  // too short: dropped
+    send(PERFINFO_MOF_GUID, KERNEL_OPCODE_DPC, dpc, sizeof(dpc));
+
+    const std::vector<EtwEventRecord> records = recorder.snapshot(1, qpc);
+    STUTTO_ASSERT(records.size() == 4);
+    const auto is = [&](size_t i, EventCategory category, uint32_t pid, uint32_t tid, uint64_t address) {
+        const EtwEventRecord& r = records[i];
+        return r.category == static_cast<uint16_t>(category) && r.pid == pid && r.tid == tid &&
+               r.payload.routine_addr == address && r.auxiliary_data == address;
+    };
+    STUTTO_ASSERT(is(0, EventCategory::PROFILE, 4242, 8484, 0x1111));
+    STUTTO_ASSERT(is(1, EventCategory::PROFILE, 0, 0, 0x2222));
+    STUTTO_ASSERT(is(2, EventCategory::PROFILE, 0, 7777, 0x3333));
+    STUTTO_ASSERT(is(3, EventCategory::DPC, 4, 99, 0x4444));  // other events keep the ids of their header
+    mgr.set_running_for_test(false);
+}
+
+static void test_samples_follow_the_heartbeat() {
+    std::cout << "[TEST] CPU samples are on with the heartbeat, except in the minimal tier...\n";
+    using session_helpers::make_etw_config;
+    STUTTO_ASSERT(make_etw_config("standard", true, true).enable_kernel_profile);
+    STUTTO_ASSERT(make_etw_config("full", true, true).enable_kernel_profile);
+    STUTTO_ASSERT(!make_etw_config("minimal", true, true).enable_kernel_profile);
+    STUTTO_ASSERT(!make_etw_config("full", true, false).enable_kernel_profile);
+}
+
+static void test_snapshot_waits_for_kernel_events() {
+    std::cout << "[TEST] A snapshot says whether the kernel events were all in...\n";
+    FlightRecorder recorder(1024);
+    TriggerEngine engine(TriggerConfig{}, get_qpc_frequency());
+    EtwSessionManager mgr;
+    mgr.bind_capture_for_test(&recorder, &engine, /*capturing=*/false, true, true);  // false: nothing to flush
+    const auto processed = [&](uint64_t user_qpc, uint64_t kernel_qpc) {
+        mgr.set_session_handles_for_test(0x101, 0x202, user_qpc, kernel_qpc);
+    };
+    std::vector<EtwEventRecord> events;
+    uint64_t drops = 0;
+    const auto complete = [&](auto... limit) {
+        return session_helpers::capture_trigger_snapshot(mgr, recorder, 1, 5000, events, drops, limit...);
+    };
+
+    processed(5000, 5000);
+    STUTTO_ASSERT(complete());
+    processed(4999, 5000);  // only the kernel events count
+    STUTTO_ASSERT(complete());
+    processed(5000, 4999);
+    STUTTO_ASSERT(!complete());
+
+    // Events that arrive during a longer wait.
+    std::thread consumer([&] {
+        Sleep(200);
+        processed(5000, 5000);
+    });
+    STUTTO_ASSERT(complete(5000u));
+    consumer.join();
+
+    mgr.set_session_handles_for_test(0, 0, 0, 0);
+    mgr.bind_capture_for_test(nullptr, nullptr, false);
+}
+
+static void test_stall_watch_loss_figures() {
+    std::cout << "[TEST] A stall report counts only the losses around the stall...\n";
+    EtwSessionManager mgr;
+    session_helpers::StallWatch watch(mgr, get_qpc_frequency(), true);
+    watch.stop();
+    const uint64_t end = get_current_qpc();
+    const auto analyze = [&](ProviderContext& ctx) {
+        return watch.analyze(stall_trigger(end, 188.0), end - ticks(1188.0), true, 0, {}, ctx);
+    };
+
+    // Lost since the watch began: part of the stall, whatever the previous report said.
+    ProviderContext ctx;
+    ctx.etw_events_lost = 5;
+    ctx.etw_buffers_lost = 2;
+    STUTTO_ASSERT(analyze(ctx).reason == StallReason::EVENTS_LOST);
+    STUTTO_ASSERT(ctx.etw_events_lost_delta == 5 && ctx.etw_buffers_lost_delta == 2);
+
+    // Nothing lost since then, though the previous report is from before an earlier loss.
+    ctx = {};
+    ctx.etw_events_lost_delta = 7;
+    ctx.etw_buffers_lost_delta = 7;
+    STUTTO_ASSERT(analyze(ctx).reason != StallReason::EVENTS_LOST);
+    STUTTO_ASSERT(ctx.etw_events_lost_delta == 0 && ctx.etw_buffers_lost_delta == 0);
+}
 #endif
+
+static void test_unpack_sampled_profile() {
+    std::cout << "[TEST] Sampled profile payload...\n";
+    using stuttometer::unpack_sampled_profile;
+    struct Payload { uint64_t address; uint32_t tid; uint32_t count; };
+    const Payload payload{0xFFFFF80012345678ULL, 4321, 1};
+    static_assert(sizeof(payload) == 16);
+
+    uint64_t address = 0;
+    uint32_t tid = 0;
+    STUTTO_ASSERT(unpack_sampled_profile(&payload, 16, address, tid));
+    STUTTO_ASSERT(address == payload.address && tid == 4321);
+
+    address = 0;
+    STUTTO_ASSERT(unpack_sampled_profile(&payload, 8, address, tid));
+    STUTTO_ASSERT(address == payload.address && tid == 0);
+
+    STUTTO_ASSERT(!unpack_sampled_profile(&payload, 7, address, tid));
+    STUTTO_ASSERT(!unpack_sampled_profile(nullptr, 16, address, tid));
+}
 
 // The pure logic tests below also build and run outside Windows.
 namespace {
@@ -1298,6 +1520,7 @@ static void test_verdict_names() {
 }
 
 int main() {
+    test_unpack_sampled_profile();
     test_stall_gap_limits();
     test_stall_first_wake();
     test_stall_suspend_and_resume();
@@ -1340,6 +1563,12 @@ int main() {
     test_monitor_with_heartbeat();
     test_monitor_without_heartbeat();
     test_monitor_stop_is_always_safe();
+    test_offer_next_stall();
+    test_analyze_captured_stall();
+    test_sampled_profile_event();
+    test_samples_follow_the_heartbeat();
+    test_snapshot_waits_for_kernel_events();
+    test_stall_watch_loss_figures();
 #endif
     std::cout << "All system stall tests PASSED.\n";
     return 0;

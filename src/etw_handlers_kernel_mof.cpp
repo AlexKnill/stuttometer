@@ -127,13 +127,16 @@ void EtwSessionManager::handle_nt_dpc_isr_event(
     }
 
     if (ctx.opcode == 46 || (d.Task == 7 && ctx.opcode == 2)) { // Sampled Profile
+        uint64_t ip = 0;
+        uint32_t tid = 0;
         if ((p_event->EventHeader.Flags & EVENT_HEADER_FLAG_32_BIT_HEADER) != 0 ||
-            p_event->UserDataLength < sizeof(uint64_t) || p_event->UserData == nullptr) {
+            !unpack_sampled_profile(p_event->UserData, p_event->UserDataLength, ip, tid)) {
             return;
         }
         rec.category = static_cast<uint16_t>(EventCategory::PROFILE);
-        uint64_t ip = 0;
-        std::memcpy(&ip, p_event->UserData, sizeof(uint64_t));
+        // The header does not reliably hold the sampled thread.
+        rec.tid = tid;
+        rec.pid = normalize_and_resolve_pid(0, tid, tid_to_pid_);
         rec.payload.routine_addr = ip;
         rec.auxiliary_data = ip;
         emit_event(*ctx.recorder, rec);

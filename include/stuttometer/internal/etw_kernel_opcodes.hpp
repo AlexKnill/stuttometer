@@ -1,5 +1,7 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace stuttometer {
 
@@ -19,5 +21,21 @@ inline constexpr uint8_t KERNEL_OPCODE_DISK_READ         = 10;
 inline constexpr uint8_t KERNEL_OPCODE_DISK_WRITE        = 11;
 inline constexpr uint8_t KERNEL_OPCODE_HARDFAULT         = 32;
 inline constexpr uint8_t KERNEL_OPCODE_VIRTUAL_ALLOC     = 98;
+
+// Reads a CPU sample: the sampled address and, unless the payload ends there, the sampled thread (0 = idle).
+[[nodiscard]] inline bool unpack_sampled_profile(
+    const void* data, size_t size, uint64_t& address, uint32_t& tid
+) noexcept {
+    if (!data || size < sizeof(address)) {
+        return false;
+    }
+    const auto* raw = static_cast<const uint8_t*>(data);
+    std::memcpy(&address, raw, sizeof(address));
+    tid = 0;
+    if (size >= sizeof(address) + sizeof(tid)) {
+        std::memcpy(&tid, raw + sizeof(address), sizeof(tid));
+    }
+    return true;
+}
 
 } // namespace stuttometer

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -15,20 +16,26 @@
 #include "stuttometer/csv_exporter.hpp"
 #include "stuttometer/etw_session.hpp"
 #include "stuttometer/flight_recorder.hpp"
+#include "stuttometer/internal/system_stall_monitor.hpp"
 #include "stuttometer/json_reporter.hpp"
 #include "stuttometer/ndjson_writer.hpp"
 #include "stuttometer/privilege_utils.hpp"
+#include "stuttometer/system_stall.hpp"
 #include "stuttometer/trigger_engine.hpp"
 
 namespace stuttometer::session_helpers {
 
-[[nodiscard]] inline EtwSessionConfig make_etw_config(std::string_view tier, bool enable_audio) noexcept {
+[[nodiscard]] inline EtwSessionConfig make_etw_config(
+    std::string_view tier, bool enable_audio, bool core_heartbeat = false) noexcept
+{
     const bool minimal = is_minimal_provider_tier(tier);
     EtwSessionConfig etw_config;
     etw_config.enable_dxgi = true;
     etw_config.enable_audio = enable_audio && !minimal;
     etw_config.enable_kernel_dpc = !minimal;
     etw_config.enable_kernel_disk = !minimal;
+    // CPU samples go with the heartbeat. Without kernel tracing, their thread ids could not be resolved.
+    etw_config.enable_kernel_profile = core_heartbeat && etw_config.enable_kernel_dpc;
     etw_config.enable_kernel_cswitch = is_full_provider_tier(tier);
     etw_config.enable_dxgkrnl = !minimal;
     etw_config.enable_dwm_core = !minimal;
@@ -102,24 +109,151 @@ template <typename ConfigT>
     );
 }
 
-inline void capture_trigger_snapshot(
+// Stalls wait longer for late events, because missing events look like a freeze.
+inline constexpr uint32_t STALL_DRAIN_BUDGET_MS = 1000;
+
+// Returns whether the kernel events up to to_qpc were all in before the wait ran out.
+inline bool capture_trigger_snapshot(
     EtwSessionManager& session_mgr,
     FlightRecorder& flight_recorder,
     uint64_t from_qpc,
     uint64_t to_qpc,
     std::vector<EtwEventRecord>& snapshot_buffer,
-    uint64_t& out_drops)
+    uint64_t& out_drops,
+    uint32_t wait_limit_ms = POST_TRIGGER_DRAIN_BUDGET_MS)
 {
+    // Kernel buffers are otherwise delivered only once a second, so a long wait flushes again.
+    constexpr auto FLUSH_INTERVAL = std::chrono::milliseconds(100);
     session_mgr.flush_buffers();
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(POST_TRIGGER_DRAIN_BUDGET_MS);
-    while (session_mgr.last_processed_qpc() < to_qpc && std::chrono::steady_clock::now() < deadline) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto deadline = start + std::chrono::milliseconds(wait_limit_ms);
+    auto next_flush = start + FLUSH_INTERVAL;
+    for (auto now = start; session_mgr.last_processed_qpc() < to_qpc && now < deadline;
+         now = std::chrono::steady_clock::now()) {
+        if (now >= next_flush) {
+            session_mgr.flush_buffers();
+            next_flush = now + FLUSH_INTERVAL;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(POST_TRIGGER_DRAIN_STEP_MS));
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(POST_TRIGGER_DRAIN_STEP_MS));
+    const bool kernel_events_complete = session_mgr.kernel_last_processed_qpc() >= to_qpc;  // before the snapshot
 
     out_drops = 0;
     flight_recorder.snapshot(from_qpc, to_qpc, snapshot_buffer, &out_drops);
+    return kernel_events_complete;
 }
+
+// Hands the oldest queued stall to the engine. It stays queued while the engine is busy.
+inline void offer_next_stall(SystemStallQueue& queue, TriggerEngine& engine) noexcept {
+    const auto stall = queue.peek();
+    if (!stall) return;
+    const bool empty = stall->end_qpc <= stall->start_qpc;  // never taken, so it would block the queue
+    if (empty || engine.on_system_stall(*stall)) queue.pop();
+}
+
+// Rebuilds the stall from its trigger and decides what stopped. The monitor must have been created after the
+// capture began, and its heartbeats must still be readable.
+inline SystemStallAnalysis analyze_captured_stall(
+    const TriggerInfo& t,
+    uint64_t from_qpc,
+    uint64_t qpc_freq,
+    const SystemStallMonitor& monitor,
+    bool kernel_trace_on,
+    bool events_complete,
+    LossCounts lost,
+    uint64_t ring_drops,
+    const std::vector<EtwEventRecord>& events)
+{
+    StallInput in;
+    in.stall.end_qpc = t.trigger_timestamp_qpc;
+    in.stall.start_qpc = t.trigger_timestamp_qpc - ms_to_qpc_delta(t.duration_ms, qpc_freq);
+    in.qpc_freq = qpc_freq;
+    in.window_from_qpc = from_qpc;
+    in.capture_start_qpc = monitor.start_qpc();  // later than the start of the trace
+    in.heartbeat_on = monitor.heartbeat_on();
+    in.kernel_trace_on = kernel_trace_on;
+    in.lost = lost;
+    in.ring_drops = ring_drops;
+    in.events_complete = events_complete;
+    return analyze_system_stall(in, monitor.beats_since(from_qpc), events);
+}
+
+// Stall detection for one capture. It belongs to the session loop: create it once the capture runs, and call
+// stop() before the capture ends.
+class StallWatch {
+public:
+    StallWatch(EtwSessionManager& session_mgr, uint64_t qpc_freq, bool core_heartbeat)
+        : session_mgr_(session_mgr), qpc_freq_(qpc_freq), monitor_(qpc_freq, core_heartbeat)
+    {
+        record_loss();  // before the monitor starts, so that losses during an early stall count
+        monitor_.start();
+        if (monitor_.start_qpc() == 0) {
+            std::osyncstream(std::cerr) << "[STALL] Warning: The system stall detector could not start. "
+                                        << "System stalls will not be reported.\n";
+        }
+    }
+
+    // Call on every pass of the loop. Does its work every 2 seconds.
+    void update() {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_update_ < std::chrono::seconds(2)) return;
+        last_update_ = now;
+        record_loss();
+        if (!heartbeat_checked_) {
+            heartbeat_checked_ = true;  // not in the constructor: the heartbeat threads need a moment to start
+            warn_without_heartbeat();
+        }
+    }
+
+    void offer_next(TriggerEngine& engine) noexcept { offer_next_stall(monitor_.queue(), engine); }
+
+    // Explains a stall report. ctx must hold fresh loss totals. Its loss since the previous report, which may be
+    // hours old, is replaced with the loss since from_qpc.
+    SystemStallAnalysis analyze(const TriggerInfo& trigger, uint64_t from_qpc, bool events_complete,
+                                uint64_t ring_drops, const std::vector<EtwEventRecord>& events,
+                                ProviderContext& ctx) const
+    {
+        const LossCounts lost = losses_.lost_since(from_qpc, {ctx.etw_events_lost, ctx.etw_buffers_lost});
+        ctx.etw_events_lost_delta = lost.events;
+        ctx.etw_buffers_lost_delta = lost.buffers;
+        return analyze_captured_stall(trigger, from_qpc, qpc_freq_, monitor_, ctx.kernel_dpc_active,
+                                      events_complete, lost, ring_drops, events);
+    }
+
+    void stop() {
+        monitor_.stop();
+        const uint64_t overflow = monitor_.queue().overflow_count();
+        const uint64_t too_long = monitor_.too_long_count();
+        if (overflow > 0 || too_long > 0) {
+            std::osyncstream(std::cerr) << "[STALL] Warning: Not reported in this session: " << overflow
+                                        << " stall(s) because too many came at once, " << too_long
+                                        << " gap(s) longer than 5 seconds.\n";
+        }
+    }
+
+private:
+    void record_loss() noexcept {
+        session_mgr_.refresh_loss_counts();
+        // Timed after the query, so that a loss in between counts as later.
+        losses_.record(get_current_qpc(), {session_mgr_.events_lost(), session_mgr_.buffers_lost()});
+    }
+
+    void warn_without_heartbeat() const {
+        if (monitor_.start_qpc() == 0 || !monitor_.heartbeat_on()) return;
+        const std::vector<CoreBeats> cores = monitor_.beats_since(get_current_qpc());
+        if (std::any_of(cores.begin(), cores.end(), [](const CoreBeats& core) { return core.pinned; })) return;
+        std::osyncstream(std::cerr) << "[STALL] Warning: No CPU core has a working heartbeat. "
+                                    << "System stalls are reported, but not which cores stopped.\n";
+    }
+
+    EtwSessionManager& session_mgr_;
+    const uint64_t qpc_freq_;
+    LossHistory losses_;
+    SystemStallMonitor monitor_;
+    std::chrono::steady_clock::time_point last_update_{std::chrono::steady_clock::now()};
+    bool heartbeat_checked_{false};
+};
 
 inline bool save_per_trigger_reports(
     const DiagnosticReport& report,

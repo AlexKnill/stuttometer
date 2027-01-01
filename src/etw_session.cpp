@@ -2219,6 +2219,43 @@ bool EtwSessionManager::validate_dwm_glitch_schema(DwmGlitchSchema& out_schema) 
     }
 }
 
+// Counts up to the loss since the capture began. Never down: the session loop and the flush worker both query
+// Windows, and the older answer may arrive last.
+static void raise_loss_count(
+    std::atomic<uint32_t>& lost, ULONG session_total, const std::atomic<uint32_t>& base
+) noexcept {
+    const uint32_t base_total = base.load(std::memory_order_relaxed);
+    const uint32_t now = (session_total >= base_total) ? session_total - base_total : 0U;
+    uint32_t seen = lost.load(std::memory_order_relaxed);
+    while (now > seen && !lost.compare_exchange_weak(seen, now, std::memory_order_relaxed)) {}
+}
+
+void EtwSessionManager::refresh_loss_counts() noexcept {
+    if (!capturing_.load(std::memory_order_acquire)) return;
+
+    constexpr size_t PROP_SIZE = sizeof(EVENT_TRACE_PROPERTIES) + (2 * 512 * sizeof(wchar_t));
+    alignas(EVENT_TRACE_PROPERTIES) uint8_t props_buf[PROP_SIZE]{};
+    auto* p_props = reinterpret_cast<PEVENT_TRACE_PROPERTIES>(props_buf);
+    const auto query = [&](TRACEHANDLE session) noexcept {
+        if (session == 0 || session == INVALID_PROCESSTRACE_HANDLE) return false;
+        std::memset(props_buf, 0, PROP_SIZE);
+        p_props->Wnode.BufferSize = static_cast<ULONG>(PROP_SIZE);
+        p_props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+        return ControlTraceW(session, nullptr, p_props, EVENT_TRACE_CONTROL_QUERY) == ERROR_SUCCESS;
+    };
+
+    if (is_user_session_active() && !user_stop_requested_.load(std::memory_order_acquire) &&
+        query(user_session_handle_.load(std::memory_order_acquire))) {
+        raise_loss_count(user_events_lost_, p_props->EventsLost, user_events_lost_base_);
+        raise_loss_count(user_buffers_lost_, p_props->LogBuffersLost, user_buffers_lost_base_);
+    }
+    if (is_kernel_session_active() && !kernel_stop_requested_.load(std::memory_order_acquire) &&
+        query(kernel_session_handle_.load(std::memory_order_acquire))) {
+        raise_loss_count(kernel_events_lost_, p_props->EventsLost, kernel_events_lost_base_);
+        raise_loss_count(kernel_buffers_lost_, p_props->LogBuffersLost, kernel_buffers_lost_base_);
+    }
+}
+
 void EtwSessionManager::flush_buffers() noexcept {
     if (!capturing_.load(std::memory_order_acquire)) return;
 
@@ -2234,10 +2271,8 @@ void EtwSessionManager::flush_buffers() noexcept {
         p_props->Wnode.BufferSize = static_cast<ULONG>(PROP_SIZE);
         p_props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
         if (ControlTraceW(user_sess, nullptr, p_props, EVENT_TRACE_CONTROL_FLUSH) == ERROR_SUCCESS) {
-            const uint32_t ev_base = user_events_lost_base_.load(std::memory_order_relaxed);
-            const uint32_t buf_base = user_buffers_lost_base_.load(std::memory_order_relaxed);
-            user_events_lost_.store(p_props->EventsLost >= ev_base ? p_props->EventsLost - ev_base : 0U, std::memory_order_relaxed);
-            user_buffers_lost_.store(p_props->LogBuffersLost >= buf_base ? p_props->LogBuffersLost - buf_base : 0U, std::memory_order_relaxed);
+            raise_loss_count(user_events_lost_, p_props->EventsLost, user_events_lost_base_);
+            raise_loss_count(user_buffers_lost_, p_props->LogBuffersLost, user_buffers_lost_base_);
         }
     }
     TRACEHANDLE kernel_sess = kernel_session_handle_.load(std::memory_order_acquire);
@@ -2249,10 +2284,8 @@ void EtwSessionManager::flush_buffers() noexcept {
         p_props->Wnode.BufferSize = static_cast<ULONG>(PROP_SIZE);
         p_props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
         if (ControlTraceW(kernel_sess, nullptr, p_props, EVENT_TRACE_CONTROL_FLUSH) == ERROR_SUCCESS) {
-            const uint32_t ev_base = kernel_events_lost_base_.load(std::memory_order_relaxed);
-            const uint32_t buf_base = kernel_buffers_lost_base_.load(std::memory_order_relaxed);
-            kernel_events_lost_.store(p_props->EventsLost >= ev_base ? p_props->EventsLost - ev_base : 0U, std::memory_order_relaxed);
-            kernel_buffers_lost_.store(p_props->LogBuffersLost >= buf_base ? p_props->LogBuffersLost - buf_base : 0U, std::memory_order_relaxed);
+            raise_loss_count(kernel_events_lost_, p_props->EventsLost, kernel_events_lost_base_);
+            raise_loss_count(kernel_buffers_lost_, p_props->LogBuffersLost, kernel_buffers_lost_base_);
         }
     }
 }
@@ -2271,7 +2304,6 @@ void EtwSessionManager::active_flush_worker_loop() {
     while (running_.load(std::memory_order_acquire) &&
            !flush_stop_requested_.load(std::memory_order_acquire)) {
         TRACEHANDLE user_sess = user_session_handle_.load(std::memory_order_acquire);
-        TRACEHANDLE kernel_sess = kernel_session_handle_.load(std::memory_order_acquire);
 
         // Active buffer flush for the user session only, keeping DXGI/DxgKrnl trigger detection
         // and live UI frame graphs real-time. The kernel session batches passively until full or
@@ -2284,32 +2316,17 @@ void EtwSessionManager::active_flush_worker_loop() {
             p_props->Wnode.BufferSize = static_cast<ULONG>(PROP_SIZE);
             p_props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
             if (ControlTraceW(user_sess, nullptr, p_props, EVENT_TRACE_CONTROL_FLUSH) == ERROR_SUCCESS) {
-                const uint32_t ev_base = user_events_lost_base_.load(std::memory_order_relaxed);
-                const uint32_t buf_base = user_buffers_lost_base_.load(std::memory_order_relaxed);
-                user_events_lost_.store(p_props->EventsLost >= ev_base ? p_props->EventsLost - ev_base : 0U, std::memory_order_relaxed);
-                user_buffers_lost_.store(p_props->LogBuffersLost >= buf_base ? p_props->LogBuffersLost - buf_base : 0U, std::memory_order_relaxed);
+                raise_loss_count(user_events_lost_, p_props->EventsLost, user_events_lost_base_);
+                raise_loss_count(user_buffers_lost_, p_props->LogBuffersLost, user_buffers_lost_base_);
             }
         }
 
         const uint64_t current_qpc = get_current_qpc();
 
-        // Periodic kernel stats query on an independent ~1.6s QPC timer
+        // Periodic loss count query on an independent ~1.6s QPC timer
         if (current_qpc >= last_evict_qpc && (current_qpc - last_evict_qpc) >= evict_interval_qpc) {
             last_evict_qpc = current_qpc;
-            if (kernel_providers_active_.load(std::memory_order_acquire) &&
-                !kernel_stop_requested_.load(std::memory_order_acquire) &&
-                !kernel_consumer_failed_.load(std::memory_order_relaxed) &&
-                kernel_sess != 0 && kernel_sess != INVALID_PROCESSTRACE_HANDLE) {
-                std::memset(props_buf, 0, PROP_SIZE);
-                p_props->Wnode.BufferSize = static_cast<ULONG>(PROP_SIZE);
-                p_props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
-                if (ControlTraceW(kernel_sess, nullptr, p_props, EVENT_TRACE_CONTROL_QUERY) == ERROR_SUCCESS) {
-                    const uint32_t ev_base = kernel_events_lost_base_.load(std::memory_order_relaxed);
-                    const uint32_t buf_base = kernel_buffers_lost_base_.load(std::memory_order_relaxed);
-                    kernel_events_lost_.store(p_props->EventsLost >= ev_base ? p_props->EventsLost - ev_base : 0U, std::memory_order_relaxed);
-                    kernel_buffers_lost_.store(p_props->LogBuffersLost >= buf_base ? p_props->LogBuffersLost - buf_base : 0U, std::memory_order_relaxed);
-                }
-            }
+            refresh_loss_counts();
         }
 
         drain_hotpath_warnings();

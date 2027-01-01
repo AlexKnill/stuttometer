@@ -527,6 +527,10 @@ public:
     // Synchronously flushes kernel and user buffers
     void flush_buffers() noexcept;
 
+    // Asks Windows for the loss counts of both sessions and updates events_lost() and buffers_lost().
+    // Takes no lock. Safe from any thread that cannot outlive the capture.
+    void refresh_loss_counts() noexcept;
+
     // Minimum processed QPC watermark across active live consumer thread(s) for deterministic
     // post-trigger draining (or test_last_processed_qpc_ when no live session is active).
     // Trade-off: when the kernel session is completely quiet during a trigger, min(user, kernel)
@@ -548,6 +552,11 @@ public:
             return kernel_last_processed_qpc_.load(std::memory_order_acquire);
         }
         return test_last_processed_qpc_.load(std::memory_order_acquire);
+    }
+
+    // The kernel consumer's own watermark, 0 until its first event.
+    uint64_t kernel_last_processed_qpc() const noexcept {
+        return kernel_last_processed_qpc_.load(std::memory_order_acquire);
     }
 
     bool is_running() const noexcept { return running_.load(std::memory_order_relaxed); }
