@@ -973,6 +973,52 @@ static void test_first_run_defaults() {
     STUTTO_ASSERT(serialize(no_folder) == serialize(GuiConfig{}));
 }
 
+// An empty folder under the temp folder, removed afterwards.
+struct ScratchDir {
+    std::filesystem::path path = std::filesystem::temp_directory_path() /
+        (L"stutto_first_run_" + std::to_wstring(GetCurrentProcessId()));
+    ScratchDir() {
+        std::filesystem::remove_all(path);
+        std::filesystem::create_directories(path);
+    }
+    ~ScratchDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
+
+static void test_writable_reports_dir() {
+    std::cout << "[TEST] Reports folder must be writable...\n";
+    const ScratchDir scratch;
+    const std::wstring fallback = (scratch.path / L"fallback").wstring();
+
+    const std::filesystem::path preferred = scratch.path / L"Desktop" / L"Stuttometer Reports";
+    STUTTO_ASSERT(writable_reports_dir(preferred.wstring(), fallback) == preferred.wstring());
+    STUTTO_ASSERT(std::filesystem::is_directory(preferred));
+    STUTTO_ASSERT(std::filesystem::is_empty(preferred));
+    STUTTO_ASSERT(writable_reports_dir(preferred.wstring(), fallback) == preferred.wstring());
+
+    // Nothing can be created inside a regular file.
+    const std::filesystem::path file = scratch.path / L"file";
+    std::ofstream(file) << "x";
+    STUTTO_ASSERT(writable_reports_dir((file / L"Stuttometer Reports").wstring(), fallback) == fallback);
+    STUTTO_ASSERT(writable_reports_dir(file.wstring(), fallback) == fallback);
+
+    STUTTO_ASSERT(writable_reports_dir(L"", fallback) == fallback);
+}
+
+static void test_is_first_run() {
+    std::cout << "[TEST] First run means no settings file...\n";
+    const ScratchDir scratch;
+    const std::filesystem::path settings = scratch.path / L"settings.json";
+    STUTTO_ASSERT(is_first_run(settings));
+    std::ofstream(settings) << "not json";
+    STUTTO_ASSERT(!is_first_run(settings));
+    std::filesystem::remove(settings);
+    std::filesystem::create_directory(settings);
+    STUTTO_ASSERT(!is_first_run(settings));
+}
+
 static void test_keep_awake() {
     std::cout << "[TEST] Keep awake while capturing...\n";
     // The request belongs to the thread, so use a fresh one. Asking for the previous state also clears it.
@@ -1806,6 +1852,8 @@ int main() {
     test_stall_switches_on_the_command_line();
     test_first_run_reports_dir();
     test_first_run_defaults();
+    test_writable_reports_dir();
+    test_is_first_run();
     test_keep_awake();
 #endif
     std::cout << "All system stall tests PASSED.\n";

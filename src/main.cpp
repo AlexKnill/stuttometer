@@ -438,6 +438,9 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
     }
 
     const stuttometer::KeepAwake keep_awake;  // until capture ends, on this thread
+    if (!keep_awake.active()) {
+        std::cerr << "warn: [STUTTOMETER] The PC may go to sleep during this session.\n";
+    }
 
     int exit_code = 0;
     try {

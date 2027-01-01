@@ -424,6 +424,7 @@ constexpr std::array<std::wstring_view, kStrCount> kTable = {{
     /* LogAutoSaveBundleFailed */      L"[STUTTOMETER] Warning: Failed to open session bundle file.",
     /* LogAutoSaveReportsEnabled */    L"[STUTTOMETER] Auto-saving reports to directory enabled.",
     /* LogAllConsumersStopped */       L"[STUTTOMETER] Error: All active ETW trace consumers terminated unexpectedly.",
+    /* LogKeepAwakeFailed */           L"[STUTTOMETER] Warning: The PC may go to sleep during this session.",
 
     // Phase R3B: Benchmark View
     /* BenchResetBtn */                L"Reset",

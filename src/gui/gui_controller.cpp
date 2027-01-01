@@ -749,6 +749,9 @@ void GuiController::session_worker_loop(GuiConfig config) {
         }
 
     const KeepAwake keep_awake;  // until this session ends, on this thread
+    if (!keep_awake.active()) {
+        std::cerr << utf16_to_utf8(i18n::tr(i18n::StrId::LogKeepAwakeFailed)) << "\n";
+    }
 
     DriverSymbolResolver driver_resolver;
     CorrelatorThresholds thresholds = session_helpers::make_correlator_thresholds(config);

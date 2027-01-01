@@ -118,6 +118,8 @@ std::string wstring_to_utf8(const std::wstring& wstr);
 std::wstring format_hotkey_display(UINT fsModifiers, UINT vk);
 std::wstring format_duration(uint64_t total_seconds);
 void init_settings_path();
+// %LOCALAPPDATA%\Stuttometer\Reports, or empty if it cannot be found
+std::wstring resolve_default_reports_dir();
 void load_user_settings();
 void save_user_settings();
 void clear_browsed_target();

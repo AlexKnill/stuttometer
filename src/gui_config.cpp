@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <fstream>
 #include <limits>
 #include <string_view>
 
@@ -502,10 +503,35 @@ void deserialize_gui_settings_from_json(
     }
 }
 
+bool is_first_run(const std::filesystem::path& settings_file) noexcept {
+    std::error_code ec;
+    return std::filesystem::status(settings_file, ec).type() == std::filesystem::file_type::not_found;
+}
+
 std::wstring first_run_reports_dir(const std::wstring& desktop, const std::wstring& fallback) {
     if (desktop.empty()) return fallback;
     const wchar_t* separator = desktop.back() == L'\\' ? L"" : L"\\";
     return desktop + separator + L"Stuttometer Reports";
+}
+
+std::wstring writable_reports_dir(std::wstring preferred, std::wstring fallback) noexcept {
+    if (preferred.empty()) return fallback;
+    try {
+        const std::filesystem::path dir(preferred);
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        // Creating the folder proves too little: Windows can still refuse to write files in it.
+        const std::filesystem::path probe = dir / L".stuttometer_write_test";
+        std::ofstream out(probe);
+        out << 'x';
+        out.close();
+        const bool written = !out.fail();
+        const bool removed = std::filesystem::remove(probe, ec);
+        if (written && removed) return preferred;
+    } catch (...) {
+        // Use the fallback
+    }
+    return fallback;
 }
 
 void apply_first_run_defaults(GuiConfig& config, const std::wstring& reports_dir) {

@@ -414,6 +414,7 @@ enum class StrId : uint16_t {
     LogAutoSaveBundleFailed,
     LogAutoSaveReportsEnabled,
     LogAllConsumersStopped,
+    LogKeepAwakeFailed,
 
     // Phase R3B: Benchmark View
     BenchResetBtn,

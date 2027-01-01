@@ -1,6 +1,5 @@
 #include "gui_state.hpp"
 #include "gui_i18n.hpp"
-#include "settings_dialog.hpp"
 #include "stuttometer/privilege_utils.hpp"
 #include "stuttometer/internal/gui_constants.hpp"
 
@@ -147,12 +146,18 @@ void init_settings_path() {
     }
 }
 
+namespace {
+
+// Frees what SHGetKnownFolderPath returns, whether or not it succeeded.
+struct CoTaskMemGuard {
+    PWSTR ptr{nullptr};
+    ~CoTaskMemGuard() { if (ptr) CoTaskMemFree(ptr); }
+};
+
+} // namespace
+
 // Empty when the Desktop cannot be found or does not exist.
 static std::wstring find_desktop_dir() {
-    struct CoTaskMemGuard {
-        PWSTR ptr{nullptr};
-        ~CoTaskMemGuard() { if (ptr) CoTaskMemFree(ptr); }
-    };
     CoTaskMemGuard desktop;
     std::error_code ec;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desktop.ptr)) ||
@@ -162,16 +167,44 @@ static std::wstring find_desktop_dir() {
     return desktop.ptr;
 }
 
+std::wstring resolve_default_reports_dir() {
+    CoTaskMemGuard local_app_data;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local_app_data.ptr)) &&
+        local_app_data.ptr && local_app_data.ptr[0] != L'\0') {
+        std::wstring base(local_app_data.ptr);
+        while (base.size() > 3 && (base.back() == L'\\' || base.back() == L'/')) {
+            base.pop_back();
+        }
+        if (!base.empty() && base.back() != L'\\' && base.back() != L'/') {
+            base += L'\\';
+        }
+        return base + L"Stuttometer\\Reports";
+    }
+    wchar_t env_buf[MAX_PATH]{};
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", env_buf, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) {
+        std::wstring base(env_buf, n);
+        while (base.size() > 3 && (base.back() == L'\\' || base.back() == L'/')) {
+            base.pop_back();
+        }
+        if (!base.empty() && base.back() != L'\\' && base.back() != L'/') {
+            base += L'\\';
+        }
+        return base + L"Stuttometer\\Reports";
+    }
+    return {};
+}
+
 void load_user_settings() {
     init_settings_path();
     if (g_settings_file_path.empty()) return;
     try {
         std::error_code ec;
         const std::filesystem::path p(g_settings_file_path);
-        // Only a missing file is a first run; one that cannot be read keeps the usual defaults.
-        if (std::filesystem::status(p, ec).type() == std::filesystem::file_type::not_found) {
-            apply_first_run_defaults(g_settings_config,
-                                     first_run_reports_dir(find_desktop_dir(), resolve_default_reports_dir()));
+        if (is_first_run(p)) {
+            const std::wstring fallback = resolve_default_reports_dir();
+            const std::wstring preferred = first_run_reports_dir(find_desktop_dir(), fallback);
+            apply_first_run_defaults(g_settings_config, writable_reports_dir(preferred, fallback));
             return;
         }
         if (!std::filesystem::is_regular_file(p, ec) || ec) {

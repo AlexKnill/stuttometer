@@ -165,7 +165,7 @@ While capturing, the GUI and CLI keep the PC from going to sleep on its own; the
 
 ### Where Reports Are Saved
 
-On first launch (when there is no settings file yet), auto-save is on and reports go to a `Stuttometer Reports` folder on your Desktop, or to `%LOCALAPPDATA%\Stuttometer\Reports` if the Desktop cannot be found. The folder is created when you first start a capture. Each capture writes one session bundle (`stutto_session_*.jsonl`), and the newest 20 are kept.
+This applies to the desktop app (GUI) only. On first launch (when there is no settings file yet), auto-save is on and reports go to a `Stuttometer Reports` folder on your Desktop. If the Desktop cannot be found or written to, they go to `%LOCALAPPDATA%\Stuttometer\Reports`. Each capture writes one session bundle (`stutto_session_*.jsonl`), and the newest 20 are kept.
 
 To change the folder or turn auto-save off, open **Settings**. Existing settings are never changed.
 

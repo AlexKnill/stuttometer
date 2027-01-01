@@ -103,38 +103,6 @@ static void destroy_settings_dialog_fonts(SettingsDialogFonts& f) noexcept {
     if (f.ui_sm_bold) { DeleteObject(f.ui_sm_bold); f.ui_sm_bold = nullptr; }
 }
 
-std::wstring resolve_default_reports_dir() {
-    struct CoTaskMemGuard {
-        PWSTR ptr{nullptr};
-        ~CoTaskMemGuard() { if (ptr) CoTaskMemFree(ptr); }
-    };
-    CoTaskMemGuard local_app_data;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local_app_data.ptr)) &&
-        local_app_data.ptr && local_app_data.ptr[0] != L'\0') {
-        std::wstring base(local_app_data.ptr);
-        while (base.size() > 3 && (base.back() == L'\\' || base.back() == L'/')) {
-            base.pop_back();
-        }
-        if (!base.empty() && base.back() != L'\\' && base.back() != L'/') {
-            base += L'\\';
-        }
-        return base + L"Stuttometer\\Reports";
-    }
-    wchar_t env_buf[MAX_PATH]{};
-    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", env_buf, MAX_PATH);
-    if (n > 0 && n < MAX_PATH) {
-        std::wstring base(env_buf, n);
-        while (base.size() > 3 && (base.back() == L'\\' || base.back() == L'/')) {
-            base.pop_back();
-        }
-        if (!base.empty() && base.back() != L'\\' && base.back() != L'/') {
-            base += L'\\';
-        }
-        return base + L"Stuttometer\\Reports";
-    }
-    return {};
-}
-
 struct SettingsDialogState {
     UINT dpi{96};
     double font_ui_scale{1.0};

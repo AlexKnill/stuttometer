@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <nlohmann/json.hpp>
 #include <stuttometer/frame_pacing_tracker.hpp>
@@ -213,8 +214,14 @@ inline void deserialize_gui_settings_from_json(
 
 void apply_detection_preset(DetectionPreset p, TriggerConfig& trig, GuiConfig& gui) noexcept;
 
+// True only when there is no settings file; one that exists but cannot be read is not a first run.
+bool is_first_run(const std::filesystem::path& settings_file) noexcept;
+
 // Where a first run saves reports: a folder on the Desktop, or fallback when desktop is empty.
 std::wstring first_run_reports_dir(const std::wstring& desktop, const std::wstring& fallback);
+
+// Creates preferred and returns it if a file can be written there, otherwise returns fallback.
+std::wstring writable_reports_dir(std::wstring preferred, std::wstring fallback) noexcept;
 
 // Turns auto-save on, as one bundle per capture. Does nothing when reports_dir is empty.
 void apply_first_run_defaults(GuiConfig& config, const std::wstring& reports_dir);
