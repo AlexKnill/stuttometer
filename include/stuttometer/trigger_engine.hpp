@@ -134,6 +134,7 @@ public:
 
     // Reports a stall of the whole PC, whatever the target process is. Returns false while the engine is busy:
     // the caller keeps the stall and offers it again, so it is not counted as suppressed.
+    // Also returns false for a stall that does not end after it starts, which StallGate never produces.
     bool on_system_stall(const SystemStall& s) noexcept;
 
     // Polls the state machine (called exclusively from the single analysis/monitoring thread)

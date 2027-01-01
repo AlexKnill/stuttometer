@@ -802,6 +802,17 @@ DiagnosticReport CorrelationEngine::correlate(
             ? (static_cast<double>(target_thread_preempt_us) < (static_cast<double>(thresholds_.cswitch_preempt_ms) * 1000.0))
             : (static_cast<double>(core_cswitch_preempt_us[trigger.cpu_index]) < (static_cast<double>(thresholds_.cswitch_preempt_ms) * 1000.0)));
 
+    // A stall belongs to no core, so its cpu_index means nothing: every core scores as a mismatch and none wins ties.
+    const bool trigger_has_core = (trigger.source != TriggerSource::SYSTEM_STALL);
+    auto trigger_core_affinity = [&](const EtwEventRecord& rec, double mismatch_score) noexcept {
+        return trigger_has_core
+            ? detail::core_affinity(rec.cpu_index, trigger.cpu_index, mismatch_score)
+            : mismatch_score;
+    };
+    auto on_trigger_core = [&](const EtwEventRecord& rec) noexcept {
+        return trigger_has_core && rec.cpu_index == trigger.cpu_index;
+    };
+
     // 2. Evaluate DPC / ISR Anomaly Hypothesis
     if (!dpc_candidates.empty()) {
         auto dpc_score = [&](const DpcCandidate& c) noexcept {
@@ -809,14 +820,24 @@ DiagnosticReport CorrelationEngine::correlate(
                 0.40, 0.0, 1.0,
                 0.35, detail::severity_linear(c.record.duration_us, detail::severity::DPC_ISR_SCALE_US),
                 0.15, detail::proximity_decay(c.offset_ms, detail::severity::proximity::DPC_ISR_WINDOW_MS),
-                0.08, detail::core_affinity(c.record.cpu_index, trigger.cpu_index, 0.5));
+                0.08, trigger_core_affinity(c.record, 0.5));
+        };
+        // Severity is full from 3 ms, so the score cannot tell a 3 ms call from one as long as the stall.
+        auto ms_inside_stall = [&](const DpcCandidate& c) noexcept {
+            const double call_start_ms = c.offset_ms - c.record.duration_us / 1000.0;
+            return std::max(0.0, std::min(c.offset_ms, 0.0) - std::max(call_start_ms, -trigger.duration_ms));
         };
         std::sort(dpc_candidates.begin(), dpc_candidates.end(), [&](const DpcCandidate& a, const DpcCandidate& b) {
+            if (trigger.source == TriggerSource::SYSTEM_STALL) {
+                const double ia = ms_inside_stall(a);
+                const double ib = ms_inside_stall(b);
+                if (ia != ib) return ia > ib;
+            }
             const double sa = dpc_score(a);
             const double sb = dpc_score(b);
             if (sa != sb) return sa > sb;
-            const bool ca = (a.record.cpu_index == trigger.cpu_index);
-            const bool cb = (b.record.cpu_index == trigger.cpu_index);
+            const bool ca = on_trigger_core(a.record);
+            const bool cb = on_trigger_core(b.record);
             if (ca != cb) return ca;
             if (a.record.duration_us != b.record.duration_us) return a.record.duration_us > b.record.duration_us;
             return std::abs(a.offset_ms) < std::abs(b.offset_ms);
@@ -825,7 +846,7 @@ DiagnosticReport CorrelationEngine::correlate(
         const auto& worst = dpc_candidates.front();
         const double duration_severity = detail::severity_linear(worst.record.duration_us, detail::severity::DPC_ISR_SCALE_US);
         const double temporal_proximity = detail::proximity_decay(worst.offset_ms, detail::severity::proximity::DPC_ISR_WINDOW_MS);
-        const double core_match = detail::core_affinity(worst.record.cpu_index, trigger.cpu_index, 0.5);
+        const double core_match = trigger_core_affinity(worst.record, 0.5);
 
         // Weights sum to 0.98 max (0.40 base + 0.35 duration + 0.15 temporal + 0.08 core)
         const double confidence = detail::confidence_weighted(0.40, 0.0, 1.0, 0.35, duration_severity, 0.15, temporal_proximity, 0.08, core_match);
@@ -959,7 +980,7 @@ DiagnosticReport CorrelationEngine::correlate(
                 trigger.target_tid != 0 ? 0.40 : 0.35, 0.0, 1.0,
                 0.30, detail::severity_linear(pm, detail::severity::CSWITCH_SCALE_MS),
                 0.10, detail::proximity_decay(c.offset_ms, detail::severity::proximity::CSWITCH_WINDOW_MS),
-                0.05, detail::core_affinity(c.record.cpu_index, trigger.cpu_index, (trigger.target_tid != 0 ? 0.5 : 0.4)));
+                0.05, trigger_core_affinity(c.record, (trigger.target_tid != 0 ? 0.5 : 0.4)));
             if (c.record.duration_us == 0) {
                 conf = std::min(conf, detail::severity::CSWITCH_INITIATION_CAP);
             }
@@ -969,8 +990,8 @@ DiagnosticReport CorrelationEngine::correlate(
             const double sa = cswitch_score(a);
             const double sb = cswitch_score(b);
             if (sa != sb) return sa > sb;
-            const bool ca = (a.record.cpu_index == trigger.cpu_index);
-            const bool cb = (b.record.cpu_index == trigger.cpu_index);
+            const bool ca = on_trigger_core(a.record);
+            const bool cb = on_trigger_core(b.record);
             if (ca != cb) return ca;
             if (a.record.duration_us != b.record.duration_us) {
                 return a.record.duration_us > b.record.duration_us;
@@ -982,7 +1003,7 @@ DiagnosticReport CorrelationEngine::correlate(
         const double preempt_ms = worst.record.duration_us / 1000.0;
         const double duration_severity = detail::severity_linear(preempt_ms, detail::severity::CSWITCH_SCALE_MS);
         const double temporal_proximity = detail::proximity_decay(worst.offset_ms, detail::severity::proximity::CSWITCH_WINDOW_MS);
-        const double core_match = detail::core_affinity(worst.record.cpu_index, trigger.cpu_index, (trigger.target_tid != 0 ? 0.5 : 0.4));
+        const double core_match = trigger_core_affinity(worst.record, (trigger.target_tid != 0 ? 0.5 : 0.4));
         double confidence = detail::confidence_weighted(trigger.target_tid != 0 ? 0.40 : 0.35, 0.0, 1.0, 0.30, duration_severity, 0.10, temporal_proximity, 0.05, core_match);
         if (worst.record.duration_us == 0) {
             confidence = std::min(confidence, detail::severity::CSWITCH_INITIATION_CAP);

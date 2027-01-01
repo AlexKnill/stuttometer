@@ -911,6 +911,9 @@ bool TriggerEngine::on_audio_glitch(uint32_t pid, uint32_t /*tid*/, uint32_t gli
 }
 
 bool TriggerEngine::on_system_stall(const SystemStall& s) noexcept {
+    if (s.end_qpc <= s.start_qpc) {
+        return false;
+    }
     if (state_.load(std::memory_order_acquire) != TriggerState::ARMED) {
         return false;
     }

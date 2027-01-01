@@ -120,6 +120,15 @@ static void test_engine_reports_stall() {
     STUTTO_ASSERT(p.to_qpc == s.end_qpc + ticks(2000.0));
 }
 
+static void test_engine_rejects_empty_stall() {
+    std::cout << "[TEST] A stall that does not end after it starts is not taken...\n";
+    TriggerEngine engine(TriggerConfig{}, get_qpc_frequency());
+    const uint64_t now = get_current_qpc();
+    STUTTO_ASSERT(!engine.on_system_stall({now, now}));
+    STUTTO_ASSERT(!engine.on_system_stall({now, now - 1}));
+    STUTTO_ASSERT(engine.current_state() == TriggerState::ARMED);
+}
+
 static void test_engine_stall_ignores_target_and_severity() {
     std::cout << "[TEST] A stall is taken with a target process and any minimum severity...\n";
     TriggerConfig config;
@@ -241,12 +250,15 @@ static void test_diagnosis_all_cores_silent() {
     STUTTO_ASSERT(r.diagnoses[0].rank == 1);
     STUTTO_ASSERT(r.diagnoses[1].hypothesis == "dpc_isr_spike");
 
-    // A driver call that alone would score above 0.95 ties with the blackout and comes second.
-    r = correlate_stall(a, {dpc_before(end, 0.0, 180'000)});
+    // The highest score another finding can reach is a tie, and the blackout still comes first.
+    EtwEventRecord allocation = dpc_before(end, 0.0, 10'000);
+    allocation.category = static_cast<uint16_t>(EventCategory::MEM_PHYSICAL_ALLOC);
+    allocation.auxiliary_data = 32ULL * 1024 * 1024;
+    r = correlate_stall(a, {allocation});
     STUTTO_ASSERT(r.diagnoses.size() == 2);
-    STUTTO_ASSERT(r.diagnoses[1].confidence > 0.95);
+    STUTTO_ASSERT(r.diagnoses[1].hypothesis == "physical_memory_allocation_latency");
+    STUTTO_ASSERT(r.diagnoses[1].confidence == 0.95);
     STUTTO_ASSERT(r.diagnoses[0].hypothesis == "system_wide_execution_blackout");
-    STUTTO_ASSERT(r.diagnoses[0].confidence == r.diagnoses[1].confidence);
 }
 
 static void check_no_blackout_claim(const SystemStallAnalysis& a, bool pass_analysis, const std::string& summary) {
@@ -343,6 +355,60 @@ static void test_stall_details_come_last() {
     STUTTO_ASSERT(r.diagnoses[0].confidence < 0.30);
     STUTTO_ASSERT(r.diagnoses[1].hypothesis == "system_stall_unexplained");
     STUTTO_ASSERT(r.diagnoses[1].rank == 2);
+}
+
+static EtwEventRecord on_core(EtwEventRecord r, uint8_t core, EventCategory category) {
+    r.cpu_index = core;
+    r.category = static_cast<uint16_t>(category);
+    return r;
+}
+
+static void test_longest_driver_call_comes_first() {
+    std::cout << "[TEST] The driver call that covers most of the stall comes first, on any core...\n";
+    const SystemStallAnalysis a = analysis_with(StallVerdict::INTERRUPTS_RUNNING);
+    const uint64_t end = a.stall.end_qpc;
+    for (const EventCategory category : {EventCategory::DPC, EventCategory::ISR}) {
+        const EtwEventRecord long_call = on_core(dpc_before(end, 2.0, 180'000), 5, category);
+        for (const uint32_t short_us : {3000u, 5000u}) {
+            const EtwEventRecord short_call = on_core(dpc_before(end, 0.1, short_us), 0, category);
+            for (const auto& events : {std::vector{long_call, short_call}, std::vector{short_call, long_call}}) {
+                const Diagnosis top = correlate_stall(a, events).diagnoses[0];
+                STUTTO_ASSERT(top.hypothesis == "dpc_isr_spike");
+                STUTTO_ASSERT(top.evidence.size() == 2);
+                STUTTO_ASSERT(top.evidence[0].cpu_core == 5);
+                STUTTO_ASSERT(top.evidence[0].duration_us == 180'000);
+                STUTTO_ASSERT(top.summary.find("180.00ms on Core 5") != std::string::npos);
+                STUTTO_ASSERT(top.factors.core_affinity_match == 0.5);
+            }
+        }
+    }
+
+    // A long call that ended before the stall does not come before a short one inside it.
+    const EtwEventRecord earlier = on_core(dpc_before(end, 500.0, 180'000), 5, EventCategory::DPC);
+    const EtwEventRecord inside = on_core(dpc_before(end, 100.0, 3000), 3, EventCategory::DPC);
+    STUTTO_ASSERT(correlate_stall(a, {earlier, inside}).diagnoses[0].evidence[0].cpu_core == 3);
+}
+
+static void test_stall_diagnosis_has_no_core() {
+    std::cout << "[TEST] A stall favors no core...\n";
+    const SystemStallAnalysis a = analysis_with(StallVerdict::INTERRUPTS_RUNNING);
+    const uint64_t end = a.stall.end_qpc;
+
+    const auto dpc_on = [&](uint8_t core) {
+        return correlate_stall(a, {on_core(dpc_before(end, 50.0, 4500), core, EventCategory::DPC)}).diagnoses[0];
+    };
+    STUTTO_ASSERT(dpc_on(0).confidence == dpc_on(5).confidence);
+    STUTTO_ASSERT(dpc_on(0).factors.core_affinity_match == 0.5);
+
+    // Two preemptions that score the same: the longer one comes first, not the one on core 0.
+    const EtwEventRecord shorter = on_core(dpc_before(end, 10.0, 20'000), 0, EventCategory::CSWITCH);
+    const EtwEventRecord longer = on_core(dpc_before(end, 10.0, 100'000), 5, EventCategory::CSWITCH);
+    for (const auto& events : {std::vector{shorter, longer}, std::vector{longer, shorter}}) {
+        const Diagnosis top = correlate_stall(a, events).diagnoses[0];
+        STUTTO_ASSERT(top.hypothesis == "context_switch_interference");
+        STUTTO_ASSERT(top.evidence[0].cpu_core == 5);
+        STUTTO_ASSERT(top.factors.core_affinity_match == 0.4);
+    }
 }
 
 static void test_stall_json() {
@@ -1259,6 +1325,7 @@ int main() {
     test_system_stall_labels_and_severity();
     test_system_stall_not_counted_as_stutter();
     test_engine_reports_stall();
+    test_engine_rejects_empty_stall();
     test_engine_stall_ignores_target_and_severity();
     test_engine_stall_waits_for_audio_report();
     test_engine_stall_losing_its_claim_is_not_suppressed();
@@ -1266,6 +1333,8 @@ int main() {
     test_diagnosis_other_verdicts();
     test_diagnosis_names_busiest_program();
     test_stall_details_come_last();
+    test_longest_driver_call_comes_first();
+    test_stall_diagnosis_has_no_core();
     test_stall_json();
     test_stall_redaction();
     test_monitor_with_heartbeat();
