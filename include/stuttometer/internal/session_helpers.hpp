@@ -47,6 +47,16 @@ namespace stuttometer::session_helpers {
     return etw_config;
 }
 
+// Adds the stall switches to the settings saved in a session file, as they take effect: without stall detection, or in
+// a tier without CPU samples, the heartbeat counts as off.
+inline void add_stall_settings(
+    nlohmann::json& settings, std::string_view tier, bool enable_system_stall, bool enable_core_heartbeat)
+{
+    settings["enable_system_stall"] = enable_system_stall;
+    settings["enable_core_heartbeat"] =
+        make_etw_config(tier, /*enable_audio=*/false, enable_system_stall && enable_core_heartbeat).enable_kernel_profile;
+}
+
 template <typename ConfigT>
 [[nodiscard]] inline CorrelatorThresholds make_correlator_thresholds(const ConfigT& cfg) noexcept {
     CorrelatorThresholds thresholds;
@@ -215,8 +225,15 @@ public:
         }
     }
 
-    void offer_next(TriggerEngine& engine) noexcept {
-        if (offer_next_stall(monitor_.queue(), engine)) ++taken_unreported_;
+    // Polls the engine like poll_state, and offers it the oldest waiting stall before and after. The poll is what ends a
+    // cooldown, so a stall offered only before it could lose every turn to triggers that arrive on other threads.
+    bool poll(TriggerEngine& engine, uint64_t current_qpc, TriggerInfo& out_trigger, uint64_t& out_from_qpc,
+              uint64_t& out_to_qpc)
+    {
+        offer_next(engine);
+        if (engine.poll_state(current_qpc, out_trigger, out_from_qpc, out_to_qpc)) return true;
+        offer_next(engine);
+        return false;
     }
 
     // Call first for a stall report. Captures its events like capture_trigger_snapshot and updates the session's
@@ -250,6 +267,7 @@ public:
     }
 
     void record_loss_for_test(uint64_t qpc, LossCounts counts) noexcept { losses_.record(qpc, counts); }
+    void queue_stall_for_test(const SystemStall& stall) noexcept { monitor_.queue().push(stall); }  // after stop()
 
     void stop() {
         monitor_.stop();
@@ -265,6 +283,10 @@ public:
     }
 
 private:
+    void offer_next(TriggerEngine& engine) noexcept {
+        if (offer_next_stall(monitor_.queue(), engine)) ++taken_unreported_;
+    }
+
     void record_loss() noexcept {
         // If this fails, the sample is too low. An earlier loss then counts as later, which is the safe side.
         session_mgr_.refresh_loss_counts();

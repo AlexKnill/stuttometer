@@ -785,7 +785,7 @@ void GuiController::session_worker_loop(GuiConfig config) {
         } else if (config.auto_save_mode == AutoSaveMode::SESSION_BUNDLE) {
             std::string output_dir_utf8 = utf16_to_utf8(config.output_dir);
             std::replace(output_dir_utf8.begin(), output_dir_utf8.end(), '\\', '/');
-            const nlohmann::json cfg_snap = {
+            nlohmann::json cfg_snap = {
                 {"provider_tier", config.provider_tier},
                 {"window_pre_ms", config.window_pre_ms},
                 {"window_post_ms", config.window_post_ms},
@@ -795,6 +795,8 @@ void GuiController::session_worker_loop(GuiConfig config) {
                 {"target_process", config.target_process_name},
                 {"output_dir", output_dir_utf8}
             };
+            session_helpers::add_stall_settings(
+                cfg_snap, config.provider_tier, config.enable_system_stall, config.enable_core_heartbeat);
             if (bundle_writer.open_in_dir(std::filesystem::path(config.output_dir), cfg_snap, config.redact)) {
                 std::cout << utf16_to_utf8(i18n::tr(i18n::StrId::LogAutoSaveBundleEnabled)) << "\n";
             } else {
@@ -909,8 +911,9 @@ void GuiController::session_worker_loop(GuiConfig config) {
         {
             std::lock_guard<std::mutex> lock(trigger_engine_mutex_);
             if (active_trigger_engine_) {
-                if (stall_watch) stall_watch->offer_next(*active_trigger_engine_);
-                triggered = active_trigger_engine_->poll_state(current_qpc, trigger_info, from_qpc, to_qpc);
+                triggered = stall_watch
+                    ? stall_watch->poll(*active_trigger_engine_, current_qpc, trigger_info, from_qpc, to_qpc)
+                    : active_trigger_engine_->poll_state(current_qpc, trigger_info, from_qpc, to_qpc);
             }
         }
 

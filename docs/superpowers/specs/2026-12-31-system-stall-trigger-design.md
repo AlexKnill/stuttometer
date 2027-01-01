@@ -189,6 +189,8 @@ the driver findings in the same report matter too.
 - **Switches:** two checkboxes in Settings, both on by default: "Detect system stalls" and
   "Use core heartbeat and CPU samples".
 - The CLI gets the matching `--no-system-stall` and `--no-core-heartbeat`.
+- The settings at the start of a session file say whether each was on, so that a night without reports can be read. The
+  heartbeat counts as on only with stall detection on and in a tier with CPU samples.
 - The on-screen pop-up stays off by default, as it is today.
 
 The auto-save default, the sleep request, the CI change and this document each get their own commit, so they can be left

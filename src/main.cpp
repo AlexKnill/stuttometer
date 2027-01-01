@@ -351,7 +351,7 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
     // Open session bundle after query_display_refresh_info() and before session_mgr.start() (M-20).
     stuttometer::SessionBundleWriter bundle_writer;
     if (!config.session_file.empty() || (!output_dir.empty() && config.auto_save_mode == "session_bundle")) {
-        const nlohmann::json cfg_snap = {
+        nlohmann::json cfg_snap = {
             {"provider_tier", provider_tier},
             {"window_pre_ms", window_pre_ms},
             {"window_post_ms", window_post_ms},
@@ -362,6 +362,8 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
             {"output_dir", output_dir},
             {"session_file", config.session_file}
         };
+        stuttometer::session_helpers::add_stall_settings(
+            cfg_snap, provider_tier, config.enable_system_stall, config.enable_core_heartbeat);
         const bool bundle_ok = !config.session_file.empty()
             ? bundle_writer.open(
                   std::filesystem::path(stuttometer::utf8_to_utf16(config.session_file)),
@@ -625,11 +627,11 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
                 stuttometer::session_helpers::drain_filtered_events(trigger_engine, *ndjson_writer, 64);
             }
 
-            if (stall_watch) {
-                stall_watch->update();
-                stall_watch->offer_next(trigger_engine);
-            }
-            if (trigger_engine.poll_state(current_qpc, trigger_info, from_qpc, to_qpc)) {
+            if (stall_watch) stall_watch->update();
+            const bool triggered = stall_watch
+                ? stall_watch->poll(trigger_engine, current_qpc, trigger_info, from_qpc, to_qpc)
+                : trigger_engine.poll_state(current_qpc, trigger_info, from_qpc, to_qpc);
+            if (triggered) {
                 struct ReportScopeGuard {
                     stuttometer::TriggerEngine& engine;
                     bool skip_cooldown{false};

@@ -13,6 +13,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -739,6 +740,67 @@ static void test_offer_next_stall() {
     STUTTO_ASSERT(session_helpers::offer_next_stall(queue, engine));
     STUTTO_ASSERT(!queue.peek());
     STUTTO_ASSERT(engine.current_state() == TriggerState::COLLECTING_POST);
+}
+
+static void test_stall_watch_poll() {
+    std::cout << "[TEST] A waiting stall is taken as soon as the cooldown ends...\n";
+    TriggerEngine engine(TriggerConfig{}, get_qpc_frequency());
+    EtwSessionManager mgr;
+    session_helpers::StallWatch watch(mgr, get_qpc_frequency(), false);
+    watch.stop();
+    const auto poll = [&](uint64_t now_qpc) {
+        Polled p;
+        return std::pair{watch.poll(engine, now_qpc, p.trigger, p.from_qpc, p.to_qpc), p};
+    };
+
+    // An audio glitch wins the engine, and two stalls wait.
+    const SystemStall first = stall_ending_now(188.0);
+    const SystemStall second{first.end_qpc + ticks(10.0), first.end_qpc + ticks(70.0)};
+    STUTTO_ASSERT(engine.on_audio_glitch(0, 0, 1, first.end_qpc));
+    watch.queue_stall_for_test(first);
+    watch.queue_stall_for_test(second);
+    STUTTO_ASSERT(!poll(get_current_qpc()).first);
+    auto [ready, report] = poll(get_current_qpc() + ticks(1001.0));
+    STUTTO_ASSERT(ready && report.trigger.source == TriggerSource::AUDIO_GLITCH);
+
+    // The poll that ends the cooldown also hands over the first stall, so nothing else can come between them.
+    const uint64_t done = get_current_qpc();
+    engine.on_report_completed(done);
+    STUTTO_ASSERT(!poll(done).first);
+    STUTTO_ASSERT(engine.current_state() == TriggerState::COOLDOWN);
+    STUTTO_ASSERT(!poll(done + ticks(1001.0)).first);
+    STUTTO_ASSERT(engine.current_state() == TriggerState::COLLECTING_POST);
+
+    // Each stall is reported once.
+    for (const SystemStall& expected : {first, second}) {
+        std::tie(ready, report) = poll(get_current_qpc() + ticks(1001.0));
+        STUTTO_ASSERT(ready && report.trigger.trigger_timestamp_qpc == expected.end_qpc);
+        const uint64_t now = get_current_qpc();
+        engine.on_report_completed(now);
+        STUTTO_ASSERT(!poll(now + ticks(1001.0)).first);
+    }
+    STUTTO_ASSERT(engine.current_state() == TriggerState::ARMED);
+    STUTTO_ASSERT(!poll(get_current_qpc()).first);
+}
+
+static void test_stall_settings_in_session_file() {
+    std::cout << "[TEST] A session file says whether stalls and the heartbeat were on...\n";
+    const auto settings = [](const char* tier, bool stall, bool heartbeat) {
+        nlohmann::json snapshot = {{"provider_tier", tier}};
+        session_helpers::add_stall_settings(snapshot, tier, stall, heartbeat);
+        return snapshot;
+    };
+    const auto expected = [](const char* tier, bool stall, bool heartbeat) {
+        return nlohmann::json{
+            {"provider_tier", tier}, {"enable_system_stall", stall}, {"enable_core_heartbeat", heartbeat}};
+    };
+    STUTTO_ASSERT(settings("standard", true, true) == expected("standard", true, true));
+    STUTTO_ASSERT(settings("full", true, true) == expected("full", true, true));
+    STUTTO_ASSERT(settings("standard", true, false) == expected("standard", true, false));
+    // The heartbeat does nothing without stall detection or without CPU samples.
+    STUTTO_ASSERT(settings("standard", false, true) == expected("standard", false, false));
+    STUTTO_ASSERT(settings("minimal", true, true) == expected("minimal", true, false));
+    STUTTO_ASSERT(settings("minimal", false, false) == expected("minimal", false, false));
 }
 
 static TriggerInfo stall_trigger(uint64_t end_qpc, double duration_ms) {
@@ -1990,9 +2052,11 @@ int main() {
     test_monitor_without_heartbeat();
     test_monitor_stop_is_always_safe();
     test_offer_next_stall();
+    test_stall_watch_poll();
     test_analyze_captured_stall();
     test_sampled_profile_event();
     test_samples_follow_the_heartbeat();
+    test_stall_settings_in_session_file();
     test_snapshot_waits_for_kernel_events();
     test_stall_watch_loss_figures();
     test_stall_analyzed_late();
