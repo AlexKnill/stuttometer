@@ -285,9 +285,9 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
     info << "info: [STUTTOMETER] Initializing Stuttometer v" << stuttometer::TOOL_VERSION << " (Elevated Mode)...\n";
     const uint64_t qpc_freq = stuttometer::get_qpc_frequency();
 
-    constexpr bool CORE_HEARTBEAT = true;
+    const bool core_heartbeat = config.enable_system_stall && config.enable_core_heartbeat;
     stuttometer::EtwSessionConfig etw_config =
-        stuttometer::session_helpers::make_etw_config(provider_tier, enable_audio, CORE_HEARTBEAT);
+        stuttometer::session_helpers::make_etw_config(provider_tier, enable_audio, core_heartbeat);
 
     const uint32_t requested_slots = buffer_slots;
     buffer_slots = stuttometer::compute_recommended_buffer_slots(etw_config, requested_slots);
@@ -542,7 +542,8 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
         bool user_failure_handled = false;
         bool kernel_failure_handled = false;
         auto last_refresh_query_tp = std::chrono::steady_clock::now();
-        stuttometer::session_helpers::StallWatch stall_watch(session_mgr, qpc_freq, CORE_HEARTBEAT);
+        std::optional<stuttometer::session_helpers::StallWatch> stall_watch;  // empty when detection is off
+        if (config.enable_system_stall) stall_watch.emplace(session_mgr, qpc_freq, core_heartbeat);
 
         while (!g_stop_requested.load(std::memory_order_relaxed)) {
             const uint64_t current_qpc = stuttometer::get_current_qpc();
@@ -618,8 +619,10 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
                 stuttometer::session_helpers::drain_filtered_events(trigger_engine, *ndjson_writer, 64);
             }
 
-            stall_watch.update();
-            stall_watch.offer_next(trigger_engine);
+            if (stall_watch) {
+                stall_watch->update();
+                stall_watch->offer_next(trigger_engine);
+            }
             if (trigger_engine.poll_state(current_qpc, trigger_info, from_qpc, to_qpc)) {
                 struct ReportScopeGuard {
                     stuttometer::TriggerEngine& engine;
@@ -634,7 +637,7 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
                     const bool is_stall = (trigger_info.source == stuttometer::TriggerSource::SYSTEM_STALL);
                     stuttometer::session_helpers::StallEvidence stall_evidence;
                     if (is_stall) {
-                        stall_evidence = stall_watch.capture(flight_recorder, from_qpc, to_qpc, snapshot_buffer, drops);
+                        stall_evidence = stall_watch->capture(flight_recorder, from_qpc, to_qpc, snapshot_buffer, drops);
                     } else {
                         stuttometer::session_helpers::capture_trigger_snapshot(session_mgr, flight_recorder, from_qpc, to_qpc, snapshot_buffer, drops);
                     }
@@ -651,7 +654,7 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
 
                     std::optional<stuttometer::SystemStallAnalysis> stall_analysis;
                     if (is_stall) {
-                        stall_analysis = stall_watch.analyze(trigger_info, from_qpc, stall_evidence, snapshot_buffer, p_ctx);
+                        stall_analysis = stall_watch->analyze(trigger_info, from_qpc, stall_evidence, snapshot_buffer, p_ctx);
                     }
 
                     uint64_t unpaired_evicts = session_mgr.unpaired_evictions();
@@ -786,7 +789,7 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(stuttometer::gui_constants::SESSION_LOOP_SLEEP_MS));
         }
 
-        stall_watch.stop();
+        if (stall_watch) stall_watch->stop();
         watcher.stop();
 
         info << "\ninfo: [STUTTOMETER] Stopping trace sessions and cleaning up...\n";

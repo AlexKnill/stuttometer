@@ -143,6 +143,8 @@ nlohmann::json serialize_gui_settings_to_json(
     j["judder_swing_ratio"] = config.judder_swing_ratio;
     j["judder_min_alternations"] = config.judder_min_alternations;
     j["enable_transition_salience"] = config.enable_transition_salience;
+    j["enable_system_stall"] = config.enable_system_stall;
+    j["enable_core_heartbeat"] = config.enable_core_heartbeat;
 
     j["detection_preset"] = std::string(detection_preset_to_string(config.detection_preset));
     j["min_report_severity"] = std::string(report_severity_to_string(config.min_report_severity));
@@ -448,6 +450,12 @@ void deserialize_gui_settings_from_json(
         }
         if (j.contains("enable_transition_salience") && j["enable_transition_salience"].is_boolean()) {
             out_config.enable_transition_salience = j["enable_transition_salience"].get<bool>();
+        }
+        if (j.contains("enable_system_stall") && j["enable_system_stall"].is_boolean()) {
+            out_config.enable_system_stall = j["enable_system_stall"].get<bool>();
+        }
+        if (j.contains("enable_core_heartbeat") && j["enable_core_heartbeat"].is_boolean()) {
+            out_config.enable_core_heartbeat = j["enable_core_heartbeat"].get<bool>();
         }
 
         if (j.contains("auto_save_dir") && j["auto_save_dir"].is_string()) {

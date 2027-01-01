@@ -500,6 +500,8 @@ constexpr std::array<std::wstring_view, kStrCount> kTable = {{
     /* SettingsChkJudder */            L"Enable Judder Detection",
     /* SettingsLblMinAlt */            L"Min Alternations:",
     /* SettingsChkSuppressTrans */     L"Suppress Loading / Transition Stutters (OSD & Benchmark)",
+    /* SettingsChkSystemStall */       L"Detect system stalls",
+    /* SettingsChkCoreHeartbeat */     L"Use core heartbeat and CPU samples",
     /* SettingsSubCpuGpu */            L"CPU & GPU Pipeline",
     /* SettingsSubMemStorage */        L"Memory & Storage",
     /* SettingsLblDpcSpike */          L"Driver DPC Spike:",

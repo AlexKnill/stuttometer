@@ -173,7 +173,10 @@ Click **Session Summary** in the top header to inspect real-time, session-wide f
 
 ### Settings & Configuration
 
-Fine-tune interface scale, capture hotkey, pre-warmed ETW sessions, buffer capacity, pre/post capture windows, detection presets, trigger modes (hybrid/dynamic/static) with separate judder detection and loading/transition suppression toggles, audio glitch detection, and per-subsystem anomaly thresholds directly from the UI:
+Fine-tune interface scale, capture hotkey, pre-warmed ETW sessions, buffer capacity, pre/post capture windows, detection presets, trigger modes (hybrid/dynamic/static) with separate judder detection and loading/transition suppression toggles, audio glitch detection, system stall detection, and per-subsystem anomaly thresholds directly from the UI:
+
+- **Detect system stalls** (`--system-stall`, on by default): notices when the whole PC stops responding and makes a report on its own. When off, no stalls are detected or reported.
+- **Use core heartbeat and CPU samples** (`--core-heartbeat`, on by default): runs a small thread on every CPU core and collects CPU samples (no samples in the minimal tier), so a stall report can say whether every core stopped. It has no effect while stall detection is off.
 
 ![Stuttometer Settings Dialog](assets/settings_dialog.png)
 
@@ -219,6 +222,10 @@ Detection:
   --transition-salience, --no-transition-salience
                                   Suppress loading-screen & state-transition stutters from OSD and benchmark totals (default: disabled)
   --audio-trigger, --no-audio     Enable/disable audio glitch trigger (default: enabled)
+  --system-stall, --no-system-stall
+                                  Enable/disable system stall detection (default: enabled)
+  --core-heartbeat, --no-core-heartbeat
+                                  Enable/disable the core heartbeat and CPU samples that explain system stalls (default: enabled)
 
 Thresholds:
   --dpc-threshold-us INT          DPC anomaly threshold in microseconds (default: 1000) [100 - 50000]
@@ -275,6 +282,7 @@ Settings can be loaded from a JSON configuration file using `-c, --config <path>
 
 Stuttometer supports real-time event streaming via `--dump-events <path|- >`:
 - **Stdout Streaming (`--dump-events -`):** Emits newline-delimited JSON (NDJSON) to standard output. When active, all non-event diagnostic logging is redirected to `stderr`, and stdout is set to binary mode. Can be combined with `--output-dir <dir>` to capture per-trigger reports to disk while streaming raw events.
+- **CPU Samples:** While the core heartbeat is on, the `--dump-events` output also contains CPU samples.
 - **Categorized Event Stream:** The stream captures all actionable stall categories (DXGI presents, DxgKrnl MMIOFlip/flip events, audio glitches, DPC/ISR spikes, Disk I/O, context switches, DWM glitches, page faults, CPU throttling, antimalware scans, D3D12 PSO compilation, VRAM paging, and kernel memory allocations). High-frequency non-stall API trace events (such as per-draw D3D12 calls) are filtered to ensure high signal-to-noise ratio and zero consumer ring buffer saturation.
 - **Filtered Trigger Diagnostics (`cat: "TRIGGER_FILTERED"`):** Sub-threshold triggers (below `--min-report-severity` or dropped by vblank floors) are recorded into a dedicated lock-free MPSC ring and streamed as category 20 (`TRIGGER_FILTERED`), enabling empirical tuning and calibration without state-machine report noise.
 - **NDJSON Schema (v3):**

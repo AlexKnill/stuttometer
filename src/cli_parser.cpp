@@ -109,6 +109,8 @@ CliParseResult parse_cli_args(int argc, const char* const* argv, CliConfig& out_
     bool enable_judder = true;
     double judder_swing_ratio = pacing_tuning::DEFAULT_JUDDER_SWING_RATIO;
     bool enable_transition_salience = false;
+    bool enable_system_stall = true;
+    bool enable_core_heartbeat = true;
     uint32_t judder_min_alternations = 5;
     std::string dump_events_path;
     size_t dump_max_mb = 100;
@@ -170,6 +172,12 @@ CliParseResult parse_cli_args(int argc, const char* const* argv, CliConfig& out_
        ->group("Detection");
     app.add_flag("--transition-salience,!--no-transition-salience", enable_transition_salience,
         "Suppress loading-screen & state-transition stutters from OSD and benchmark totals (default: disabled)")
+       ->group("Detection");
+    app.add_flag("--system-stall,!--no-system-stall", enable_system_stall,
+        "Enable/disable system stall detection (default: enabled)")
+       ->group("Detection");
+    app.add_flag("--core-heartbeat,!--no-core-heartbeat", enable_core_heartbeat,
+        "Enable/disable the core heartbeat and CPU samples that explain system stalls (default: enabled)")
        ->group("Detection");
     app.add_flag("--audio-trigger,!--no-audio", enable_audio, "Enable/disable audio glitch trigger (default: enabled)")
        ->group("Detection");
@@ -411,6 +419,8 @@ CliParseResult parse_cli_args(int argc, const char* const* argv, CliConfig& out_
             !check_int_field("kernel_frame_stall_min_missed_vblanks", nullptr) ||
             !check_bool_field("enable_judder_detection", "--judder-detection") ||
             !check_bool_field("enable_transition_salience", "--transition-salience") ||
+            !check_bool_field("enable_system_stall", "--system-stall") ||
+            !check_bool_field("enable_core_heartbeat", "--core-heartbeat") ||
             !check_bool_field("enable_audio_glitch", "--audio-trigger") ||
             !check_bool_field("enable_pii_redaction", "--redact") ||
             !check_bool_field("present_threshold_manual", nullptr) ||
@@ -536,6 +546,12 @@ CliParseResult parse_cli_args(int argc, const char* const* argv, CliConfig& out_
         }
         if (j.contains("enable_transition_salience") && j["enable_transition_salience"].is_boolean()) {
             apply_if_unset("--transition-salience", enable_transition_salience, j["enable_transition_salience"].get<bool>());
+        }
+        if (j.contains("enable_system_stall") && j["enable_system_stall"].is_boolean()) {
+            apply_if_unset("--system-stall", enable_system_stall, j["enable_system_stall"].get<bool>());
+        }
+        if (j.contains("enable_core_heartbeat") && j["enable_core_heartbeat"].is_boolean()) {
+            apply_if_unset("--core-heartbeat", enable_core_heartbeat, j["enable_core_heartbeat"].get<bool>());
         }
         if (j.contains("enable_audio_glitch") && j["enable_audio_glitch"].is_boolean()) {
             apply_if_unset("--audio-trigger", enable_audio, j["enable_audio_glitch"].get<bool>());
@@ -966,6 +982,8 @@ CliParseResult parse_cli_args(int argc, const char* const* argv, CliConfig& out_
     out_config.enable_judder = enable_judder;
     out_config.judder_swing_ratio = judder_swing_ratio;
     out_config.enable_transition_salience = enable_transition_salience;
+    out_config.enable_system_stall = enable_system_stall;
+    out_config.enable_core_heartbeat = enable_core_heartbeat;
     out_config.dump_events_path = dump_events_path;
     out_config.dump_max_mb = dump_max_mb;
     out_config.dump_max_files = dump_max_files;
@@ -999,6 +1017,8 @@ CliParseResult parse_cli_args(int argc, const char* const* argv, CliConfig& out_
         eff["judder_min_alternations_manual"] = out_config.judder_min_alternations_manual;
         eff["enable_judder"] = out_config.enable_judder;
         eff["enable_transition_salience"] = out_config.enable_transition_salience;
+        eff["enable_system_stall"] = out_config.enable_system_stall;
+        eff["enable_core_heartbeat"] = out_config.enable_core_heartbeat;
         eff["enable_audio"] = out_config.enable_audio;
         eff["window_pre_ms"] = out_config.window_pre_ms;
         eff["window_post_ms"] = out_config.window_post_ms;

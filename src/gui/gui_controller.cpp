@@ -645,8 +645,8 @@ void GuiController::session_worker_loop(GuiConfig config) {
             );
         }
 
-        constexpr bool CORE_HEARTBEAT = true;
-        EtwSessionConfig etw_config = session_helpers::make_etw_config(config.provider_tier, config.enable_audio, CORE_HEARTBEAT);
+        const bool core_heartbeat = config.enable_system_stall && config.enable_core_heartbeat;
+        EtwSessionConfig etw_config = session_helpers::make_etw_config(config.provider_tier, config.enable_audio, core_heartbeat);
 
         const uint32_t requested_slots = (config.buffer_slots >= MIN_BUFFER_SLOTS) ? std::min(config.buffer_slots, MAX_BUFFER_SLOTS) : DEFAULT_BUFFER_SLOTS;
         const uint32_t slots = compute_recommended_buffer_slots(etw_config, requested_slots);
@@ -812,7 +812,8 @@ void GuiController::session_worker_loop(GuiConfig config) {
     uint32_t last_report_buffers_lost = 0;
     bool short_dpc_warned = false;
     auto last_refresh_query_tp = std::chrono::steady_clock::now();
-    session_helpers::StallWatch stall_watch(*session_mgr, qpc_freq, CORE_HEARTBEAT);
+    std::optional<session_helpers::StallWatch> stall_watch;  // empty when detection is off
+    if (config.enable_system_stall) stall_watch.emplace(*session_mgr, qpc_freq, core_heartbeat);
 
     while (!stop_worker_requested_.load(std::memory_order_relaxed)) {
         const uint64_t current_qpc = get_current_qpc();
@@ -896,13 +897,13 @@ void GuiController::session_worker_loop(GuiConfig config) {
             }
         }
 
-        stall_watch.update();
+        if (stall_watch) stall_watch->update();
 
         bool triggered = false;
         {
             std::lock_guard<std::mutex> lock(trigger_engine_mutex_);
             if (active_trigger_engine_) {
-                stall_watch.offer_next(*active_trigger_engine_);
+                if (stall_watch) stall_watch->offer_next(*active_trigger_engine_);
                 triggered = active_trigger_engine_->poll_state(current_qpc, trigger_info, from_qpc, to_qpc);
             }
         }
@@ -925,7 +926,7 @@ void GuiController::session_worker_loop(GuiConfig config) {
                 const bool is_stall = (trigger_info.source == TriggerSource::SYSTEM_STALL);
                 session_helpers::StallEvidence stall_evidence;
                 if (is_stall) {
-                    stall_evidence = stall_watch.capture(flight_recorder, from_qpc, to_qpc, snapshot_buffer, drops);
+                    stall_evidence = stall_watch->capture(flight_recorder, from_qpc, to_qpc, snapshot_buffer, drops);
                 } else {
                     session_helpers::capture_trigger_snapshot(*session_mgr, flight_recorder, from_qpc, to_qpc, snapshot_buffer, drops);
                 }
@@ -942,7 +943,7 @@ void GuiController::session_worker_loop(GuiConfig config) {
 
                 std::optional<SystemStallAnalysis> stall_analysis;
                 if (is_stall) {
-                    stall_analysis = stall_watch.analyze(trigger_info, from_qpc, stall_evidence, snapshot_buffer, p_ctx);
+                    stall_analysis = stall_watch->analyze(trigger_info, from_qpc, stall_evidence, snapshot_buffer, p_ctx);
                 }
 
                 uint64_t unpaired_evicts = session_mgr->unpaired_evictions();
@@ -1032,7 +1033,7 @@ void GuiController::session_worker_loop(GuiConfig config) {
         std::this_thread::sleep_for(std::chrono::milliseconds(gui_constants::SESSION_LOOP_SLEEP_MS));
     }
 
-    stall_watch.stop();
+    if (stall_watch) stall_watch->stop();
     {
         std::lock_guard<std::mutex> lock(watcher_lifecycle_mutex_);
         watcher_stopping_ = true;

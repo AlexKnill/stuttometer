@@ -490,6 +490,8 @@ enum class StrId : uint16_t {
     SettingsChkJudder,
     SettingsLblMinAlt,
     SettingsChkSuppressTrans,
+    SettingsChkSystemStall,
+    SettingsChkCoreHeartbeat,
     SettingsSubCpuGpu,
     SettingsSubMemStorage,
     SettingsLblDpcSpike,

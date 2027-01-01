@@ -99,6 +99,8 @@ struct GuiConfig {
     double judder_swing_ratio{0.50};
     uint8_t judder_min_alternations{5};
     bool enable_transition_salience{false};
+    bool enable_system_stall{true};
+    bool enable_core_heartbeat{true};  // heartbeat threads and CPU samples; needs enable_system_stall
 
     // In-Game OSD Toast Configuration
     bool enable_osd{false};

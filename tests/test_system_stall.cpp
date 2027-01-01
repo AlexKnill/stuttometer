@@ -4,7 +4,10 @@
 #include "stuttometer/system_stall.hpp"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -16,8 +19,10 @@
 #ifdef _WIN32
 #include <windows.h>
 #include "test_alloc_guard.hpp"
+#include "stuttometer/cli_parser.hpp"
 #include "stuttometer/correlator.hpp"
 #include "stuttometer/flight_recorder.hpp"
+#include "stuttometer/gui_config.hpp"
 #include "stuttometer/internal/display_strings.hpp"
 #include "stuttometer/internal/redaction_utils.hpp"
 #include "stuttometer/internal/session_helpers.hpp"
@@ -855,6 +860,76 @@ static void test_stall_capture_notices_missing_events() {
     mgr.set_session_handles_for_test(0, 0, 0, 0);
     mgr.bind_capture_for_test(nullptr, nullptr, false);
 }
+// Loads a settings file the way the GUI does.
+static GuiConfig load_gui_settings(const nlohmann::json& j) {
+    GuiConfig out;
+    uint32_t vk = 0, mods = 0;
+    bool sound = false;
+    std::string process;
+    deserialize_gui_settings_from_json(j, out, vk, mods, sound, process);
+    return out;
+}
+
+// Parses the CLI arguments, after --config if file_content is not empty.
+static CliConfig parse_cli(const std::string& file_content, std::vector<const char*> flags) {
+    const std::filesystem::path path = std::filesystem::temp_directory_path() /
+        ("stutto_stall_config_" + std::to_string(get_current_qpc()) + ".json");
+    const std::string file = path.string();
+    std::vector<const char*> argv{"stuttometer.exe"};
+    if (!file_content.empty()) {
+        std::ofstream(path) << file_content;
+        argv.insert(argv.end(), {"-c", file.c_str()});
+    }
+    argv.insert(argv.end(), flags.begin(), flags.end());
+    CliConfig config;
+    std::ostringstream out, err;
+    const CliParseResult result =
+        parse_cli_args(static_cast<int>(argv.size()), argv.data(), config, out, err);
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    STUTTO_ASSERT(result == CliParseResult::OK);
+    return config;
+}
+
+static void test_stall_switches_in_gui_settings() {
+    std::cout << "[TEST] The stall switches default to on and are saved in the settings file...\n";
+    STUTTO_ASSERT(GuiConfig{}.enable_system_stall && GuiConfig{}.enable_core_heartbeat);
+    const GuiConfig without_keys = load_gui_settings(nlohmann::json::object());
+    STUTTO_ASSERT(without_keys.enable_system_stall && without_keys.enable_core_heartbeat);
+
+    for (const bool stall : {false, true}) {
+        GuiConfig config;
+        config.enable_system_stall = stall;
+        config.enable_core_heartbeat = !stall;
+        const nlohmann::json j = serialize_gui_settings_to_json(config, 0x70, 0, true);
+        STUTTO_ASSERT(j["enable_system_stall"] == stall);
+        STUTTO_ASSERT(j["enable_core_heartbeat"] == !stall);
+        const GuiConfig loaded = load_gui_settings(j);
+        STUTTO_ASSERT(loaded.enable_system_stall == stall);
+        STUTTO_ASSERT(loaded.enable_core_heartbeat == !stall);
+    }
+}
+
+static void test_stall_switches_on_the_command_line() {
+    std::cout << "[TEST] The stall switches work as flags and file settings, and a flag wins...\n";
+    const auto is = [](const CliConfig& c, bool stall, bool heartbeat) {
+        return c.enable_system_stall == stall && c.enable_core_heartbeat == heartbeat;
+    };
+    STUTTO_ASSERT(is(CliConfig{}, true, true));
+    STUTTO_ASSERT(is(parse_cli("", {}), true, true));
+    STUTTO_ASSERT(is(parse_cli("{}", {}), true, true));
+    STUTTO_ASSERT(is(parse_cli("", {"--no-system-stall"}), false, true));
+    STUTTO_ASSERT(is(parse_cli("", {"--no-core-heartbeat"}), true, false));
+
+    const std::string off = R"({"enable_system_stall": false, "enable_core_heartbeat": false})";
+    const std::string on = R"({"enable_system_stall": true, "enable_core_heartbeat": true})";
+    STUTTO_ASSERT(is(parse_cli(off, {}), false, false));
+    STUTTO_ASSERT(is(parse_cli(off, {"--system-stall"}), true, false));
+    STUTTO_ASSERT(is(parse_cli(off, {"--core-heartbeat"}), false, true));
+    STUTTO_ASSERT(is(parse_cli(on, {"--no-system-stall"}), false, true));
+    STUTTO_ASSERT(is(parse_cli(on, {"--no-core-heartbeat"}), true, false));
+}
+
 #endif
 
 static void test_unpack_sampled_profile() {
@@ -1668,6 +1743,8 @@ int main() {
     test_stall_watch_loss_figures();
     test_stall_analyzed_late();
     test_stall_capture_notices_missing_events();
+    test_stall_switches_in_gui_settings();
+    test_stall_switches_on_the_command_line();
 #endif
     std::cout << "All system stall tests PASSED.\n";
     return 0;
