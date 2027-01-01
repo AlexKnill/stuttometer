@@ -761,10 +761,9 @@ static void test_stall_watch_loss_figures() {
     EtwSessionManager mgr;
     session_helpers::StallWatch watch(mgr, get_qpc_frequency(), true);
     watch.stop();
-    const FlightRecorder recorder(1024);
     const uint64_t end = get_current_qpc();
     const auto analyze = [&](ProviderContext& ctx) {
-        return watch.analyze(stall_trigger(end, 188.0), end - ticks(1188.0), true, 0, {}, recorder, ctx);
+        return watch.analyze(stall_trigger(end, 188.0), end - ticks(1188.0), {true, false}, {}, ctx);
     };
 
     // Lost since the watch began: part of the stall, whatever the previous report said.
@@ -780,34 +779,81 @@ static void test_stall_watch_loss_figures() {
     ctx.etw_buffers_lost_delta = 7;
     STUTTO_ASSERT(analyze(ctx).reason != StallReason::EVENTS_LOST);
     STUTTO_ASSERT(ctx.etw_events_lost_delta == 0 && ctx.etw_buffers_lost_delta == 0);
+
+    // Buffers that never reached us count for the stall, but not in the total that every report shows.
+    EVENT_TRACE_PROPERTIES props{};
+    props.RealTimeBuffersLost = 3;
+    mgr.count_losses_for_test(props, /*kernel=*/true);
+    ctx = {};
+    STUTTO_ASSERT(analyze(ctx).reason == StallReason::EVENTS_LOST);
+    STUTTO_ASSERT(ctx.etw_buffers_lost_delta == 3 && ctx.etw_buffers_lost == 0);
 }
 
-static void test_overwritten_events_count_as_lost() {
-    std::cout << "[TEST] Overwritten kernel events make a stall inconclusive...\n";
+static void test_stall_analyzed_late() {
+    std::cout << "[TEST] A stall analyzed late is judged only if its losses are still known...\n";
+    const auto reason = [](double late_ms, uint32_t lost_in_stall) {
+        EtwSessionManager mgr;
+        session_helpers::StallWatch watch(mgr, get_qpc_frequency(), true);
+        watch.stop();
+        // A 2 s stall in a capture that samples its losses every 2 s. One sample falls on the window start.
+        const uint64_t from = get_current_qpc() + ticks(100'000.0);
+        const uint64_t end = from + ticks(3000.0);
+        for (uint64_t qpc = from - ticks(40'000.0); qpc <= end + ticks(late_ms); qpc += ticks(2000.0)) {
+            watch.record_loss_for_test(qpc, {qpc >= end ? lost_in_stall : 0, 0});
+        }
+        ProviderContext ctx;
+        ctx.etw_events_lost = lost_in_stall;
+        return watch.analyze(stall_trigger(end, 2000.0), from, {true, false}, {}, ctx).reason;
+    };
+    STUTTO_ASSERT(reason(28'000.0, 0) != StallReason::EVENTS_LOST);
+    STUTTO_ASSERT(reason(28'000.0, 500) == StallReason::EVENTS_LOST);
+    STUTTO_ASSERT(reason(40'000.0, 0) == StallReason::EVENTS_LOST);
+    STUTTO_ASSERT(reason(40'000.0, 500) == StallReason::EVENTS_LOST);
+}
+
+static void test_stall_capture_notices_missing_events() {
+    std::cout << "[TEST] Events missing from the snapshot make a stall inconclusive...\n";
     EtwSessionManager mgr;
     session_helpers::StallWatch watch(mgr, get_qpc_frequency(), true);
     watch.stop();
     const uint64_t end = get_current_qpc();
     const uint64_t from = end - ticks(3500.0);  // a stall of 2.5 s and the second before it
+    const uint64_t to = end + ticks(1000.0);
 
-    // Fills a ring of 1,024 slots with `count` events, the first at `oldest_kept` or, if it wraps, just before.
-    const auto reason = [&](uint64_t oldest_kept, size_t count) {
+    // Fills a ring of 1,024 slots with `count` events. The oldest one it keeps is at `oldest_kept`.
+    const auto events_lost = [&](uint64_t oldest_kept, size_t count) {
         FlightRecorder recorder(1024);
         for (size_t i = 0; i < count; ++i) {
             EtwEventRecord rec{};
             rec.qpc_timestamp = oldest_kept + 1024 + i - std::max<size_t>(count, 1024);
             recorder.push(rec);
         }
+        mgr.bind_capture_for_test(&recorder, nullptr, /*capturing=*/false);
+        mgr.set_session_handles_for_test(0x7FFF, 0, to, to);  // every event is in, so there is no wait
+        std::vector<EtwEventRecord> events;
         uint64_t drops = 0;
-        const auto events = recorder.snapshot(from, end + ticks(1000.0), &drops);
+        const session_helpers::StallEvidence evidence = watch.capture(recorder, from, to, events, drops);
         STUTTO_ASSERT(drops == 0);  // the snapshot alone does not notice
         ProviderContext ctx;
-        return watch.analyze(stall_trigger(end, 2500.0), from, true, drops, events, recorder, ctx).reason;
+        const StallReason reason = watch.analyze(stall_trigger(end, 2500.0), from, evidence, events, ctx).reason;
+        STUTTO_ASSERT((reason == StallReason::EVENTS_LOST) == evidence.events_lost);
+        return evidence.events_lost;
     };
-    STUTTO_ASSERT(reason(end + ticks(1.0), 3000) == StallReason::EVENTS_LOST);
-    STUTTO_ASSERT(reason(from + 1, 3000) == StallReason::EVENTS_LOST);
-    STUTTO_ASSERT(reason(from, 3000) != StallReason::EVENTS_LOST);
-    STUTTO_ASSERT(reason(from + ticks(500.0), 1024) != StallReason::EVENTS_LOST);  // full, never wrapped
+    STUTTO_ASSERT(events_lost(end + ticks(1.0), 3000));
+    STUTTO_ASSERT(events_lost(from + 1, 3000));
+    STUTTO_ASSERT(!events_lost(from, 3000));
+    STUTTO_ASSERT(!events_lost(from + ticks(500.0), 1024));  // full, never wrapped
+
+    // A failed loss query: the counts may be out of date.
+    FlightRecorder recorder(1024);
+    TriggerEngine engine(TriggerConfig{}, get_qpc_frequency());
+    std::vector<EtwEventRecord> events;
+    uint64_t drops = 0;
+    mgr.bind_capture_for_test(&recorder, &engine, /*capturing=*/true, /*user_prov_active=*/false, /*kernel_prov_active=*/true);
+    mgr.set_session_handles_for_test(0, 0x7FFF, to, to);  // Windows knows no such session
+    STUTTO_ASSERT(watch.capture(recorder, from, to, events, drops).events_lost);
+    mgr.set_session_handles_for_test(0, 0, 0, 0);
+    mgr.bind_capture_for_test(nullptr, nullptr, false);
 }
 #endif
 
@@ -984,6 +1030,8 @@ static void test_loss_history() {
     STUTTO_ASSERT(history.lost_since(3 * kFreq, {9, 2}).events == 9);
     STUTTO_ASSERT(history.lost_since(3 * kFreq, {9, 2}).buffers == 2);
 
+    STUTTO_ASSERT(history.covers(0));
+
     history.record(0, {5, 1});
     history.record(2 * kFreq, {5, 1});
     history.record(4 * kFreq, {9, 1});
@@ -998,15 +1046,30 @@ static void test_loss_history() {
     STUTTO_ASSERT(history.lost_since(3 * kFreq, {7, 0}).events == 7);
     STUTTO_ASSERT(history.lost_since(3 * kFreq, {7, 0}).buffers == 0);
 
-    // With no sample old enough, the oldest one kept is used.
+    // Until a sample is discarded, the history goes back to the start of the capture.
     stuttometer::LossHistory full;
-    for (uint32_t i = 1; i <= 20; ++i) {
+    for (uint32_t i = 1; i <= 15; ++i) {
+        full.record(i * kFreq, {i, 0});
+    }
+    STUTTO_ASSERT(full.covers(0));
+
+    // With no sample old enough, the oldest one kept is used.
+    for (uint32_t i = 16; i <= 20; ++i) {
         full.record(i * kFreq, {i, 0});
     }
     // Samples 5 to 20 remain.
+    STUTTO_ASSERT(full.covers(5 * kFreq) && full.covers(20 * kFreq));
+    STUTTO_ASSERT(!full.covers(5 * kFreq - 1));
     STUTTO_ASSERT(full.lost_since(1 * kFreq, {30, 0}).events == 25);
     STUTTO_ASSERT(full.lost_since(5 * kFreq, {30, 0}).events == 25);
     STUTTO_ASSERT(full.lost_since(19 * kFreq, {30, 0}).events == 11);
+}
+
+static void test_enough_cores() {
+    std::cout << "[TEST] A verdict needs 75% of the cores...\n";
+    using stuttometer::enough_cores;
+    STUTTO_ASSERT(enough_cores(12, 12) && enough_cores(9, 12) && enough_cores(1, 1));
+    STUTTO_ASSERT(!enough_cores(8, 12) && !enough_cores(0, 12) && !enough_cores(0, 0));
 }
 
 // Verdict tests. A scene is 12 cores beating every 15.6 ms, a DPC every 6 ms and 300 samples a second,
@@ -1561,6 +1624,7 @@ int main() {
     test_stall_suspend_between_wakes();
     test_stall_queue();
     test_loss_history();
+    test_enough_cores();
     test_beat_ring();
     test_beat_ring_read_while_written();
     test_verdict_everything_stops();
@@ -1602,7 +1666,8 @@ int main() {
     test_samples_follow_the_heartbeat();
     test_snapshot_waits_for_kernel_events();
     test_stall_watch_loss_figures();
-    test_overwritten_events_count_as_lost();
+    test_stall_analyzed_late();
+    test_stall_capture_notices_missing_events();
 #endif
     std::cout << "All system stall tests PASSED.\n";
     return 0;

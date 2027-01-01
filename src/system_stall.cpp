@@ -146,6 +146,14 @@ void LossHistory::record(uint64_t qpc, LossCounts c) noexcept {
     if (size_ < CAPACITY) ++size_;
 }
 
+bool LossHistory::covers(uint64_t from_qpc) const noexcept {
+    return size_ < CAPACITY || samples_[next_].qpc <= from_qpc;  // once full, next_ is the oldest
+}
+
+bool enough_cores(size_t usable, size_t total) noexcept {
+    return usable > 0 && usable * 4 >= total * 3;
+}
+
 LossCounts LossHistory::lost_since(uint64_t from_qpc, LossCounts now) const noexcept {
     if (size_ == 0) return now;
 
@@ -294,8 +302,7 @@ SystemStallAnalysis analyze_system_stall(const StallInput& in, const std::vector
 
     // Did every core's heartbeat stop?
     if (in.heartbeat_on) {
-        // At least 75% of the cores, and never none.
-        if (judged == 0 || judged * 4 < cores.size() * 3) return inconclusive(StallReason::TOO_FEW_CORES);
+        if (!enough_cores(judged, cores.size())) return inconclusive(StallReason::TOO_FEW_CORES);
         if (stopped == 0) return conclude(StallVerdict::CORES_ACTIVE);
         if (stopped < judged) return conclude(StallVerdict::SOME_CORES_SILENT);
     }

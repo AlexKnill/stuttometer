@@ -527,9 +527,10 @@ public:
     // Synchronously flushes kernel and user buffers
     void flush_buffers() noexcept;
 
-    // Asks Windows for the loss counts of both sessions and updates events_lost() and buffers_lost().
+    // Asks Windows for the loss counts of both sessions and updates events_lost(), buffers_lost() and
+    // undelivered_buffers(). Returns false if a running session did not answer, so the counts may be too low.
     // Takes no lock. Safe from any thread that cannot outlive the capture.
-    void refresh_loss_counts() noexcept;
+    bool refresh_loss_counts() noexcept;
 
     // Minimum processed QPC watermark across active live consumer thread(s) for deterministic
     // post-trigger draining (or test_last_processed_qpc_ when no live session is active).
@@ -588,6 +589,12 @@ public:
     uint32_t buffers_lost() const noexcept { 
         return user_buffers_lost_.load(std::memory_order_relaxed) + 
                kernel_buffers_lost_.load(std::memory_order_relaxed); 
+    }
+    // Buffers that Windows could not deliver to this process. buffers_lost() does not include them: it counts
+    // failed writes to a log file, and these sessions have none.
+    uint32_t undelivered_buffers() const noexcept {
+        return user_undelivered_buffers_.load(std::memory_order_relaxed) +
+               kernel_undelivered_buffers_.load(std::memory_order_relaxed);
     }
     [[nodiscard]] uint64_t short_dpc_drops() const noexcept {
         return short_dpc_drops_.load(std::memory_order_acquire);
@@ -648,6 +655,12 @@ public:
         kernel_session_handle_.store(kernel_h, std::memory_order_release);
         user_last_processed_qpc_.store(user_qpc, std::memory_order_release);
         kernel_last_processed_qpc_.store(kernel_qpc, std::memory_order_release);
+    }
+    void set_loss_baseline_for_test(const EVENT_TRACE_PROPERTIES& props, bool kernel) noexcept {
+        set_loss_baseline(props, kernel);
+    }
+    void count_losses_for_test(const EVENT_TRACE_PROPERTIES& props, bool kernel) noexcept {
+        count_losses(props, kernel);
     }
     [[nodiscard]] bool has_active_capture_bindings_for_test() const noexcept {
         return active_recorder_.load(std::memory_order_acquire) != nullptr ||
@@ -738,6 +751,8 @@ private:
     bool enable_kernel_providers_locked(TRACEHANDLE kernel_handle, ULONG flags, bool enable_profile, bool is_legacy, ULONG& out_err) noexcept;
     void disable_kernel_providers_locked(TRACEHANDLE kernel_handle, bool is_legacy) noexcept;
     void snapshot_loss_baselines_locked() noexcept;
+    void set_loss_baseline(const EVENT_TRACE_PROPERTIES& props, bool kernel) noexcept;
+    void count_losses(const EVENT_TRACE_PROPERTIES& props, bool kernel) noexcept;
     void active_flush_worker_loop();
     void drain_hotpath_warnings();
     bool validate_dwm_glitch_schema(DwmGlitchSchema& out_schema) noexcept;
@@ -829,6 +844,10 @@ private:
     std::atomic<uint32_t> kernel_events_lost_base_{0};
     std::atomic<uint32_t> user_buffers_lost_base_{0};
     std::atomic<uint32_t> kernel_buffers_lost_base_{0};
+    std::atomic<uint32_t> user_undelivered_buffers_{0};
+    std::atomic<uint32_t> kernel_undelivered_buffers_{0};
+    std::atomic<uint32_t> user_undelivered_buffers_base_{0};
+    std::atomic<uint32_t> kernel_undelivered_buffers_base_{0};
     std::atomic<uint64_t> short_dpc_drops_{0};
     std::atomic<uint32_t> short_dpc_first_info_{0};
     std::atomic<uint32_t> cached_dwm_pid_{0};

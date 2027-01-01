@@ -58,6 +58,66 @@ static void push_present_stop(
     stuttometer::EtwSessionManager::on_event_record(&ev);
 }
 
+static void test_undelivered_buffers_have_their_own_count() {
+    std::cout << "[TEST] Undelivered buffers are counted apart from the other losses...\n";
+    EtwSessionManager mgr;
+    const auto props = [](ULONG events, ULONG log_buffers, ULONG undelivered) {
+        EVENT_TRACE_PROPERTIES p{};
+        p.EventsLost = events;
+        p.LogBuffersLost = log_buffers;
+        p.RealTimeBuffersLost = undelivered;
+        return p;
+    };
+    const auto counts_are = [&](uint32_t events, uint32_t buffers, uint32_t undelivered) {
+        return mgr.events_lost() == events && mgr.buffers_lost() == buffers && mgr.undelivered_buffers() == undelivered;
+    };
+    STUTTO_ASSERT(counts_are(0, 0, 0));
+
+    // Losses from before the capture do not count.
+    mgr.set_loss_baseline_for_test(props(10, 20, 30), /*kernel=*/false);
+    mgr.set_loss_baseline_for_test(props(1, 2, 3), /*kernel=*/true);
+    mgr.count_losses_for_test(props(10, 20, 30), false);
+    mgr.count_losses_for_test(props(1, 2, 3), true);
+    STUTTO_ASSERT(counts_are(0, 0, 0));
+
+    // Undelivered buffers of either session leave the other counts alone.
+    mgr.count_losses_for_test(props(10, 20, 34), false);
+    mgr.count_losses_for_test(props(1, 2, 8), true);
+    STUTTO_ASSERT(counts_are(0, 0, 9));
+
+    mgr.count_losses_for_test(props(11, 22, 34), false);
+    STUTTO_ASSERT(counts_are(1, 2, 9));
+    mgr.count_losses_for_test(props(10, 20, 31), false);  // an older answer that arrives late
+    STUTTO_ASSERT(counts_are(1, 2, 9));
+
+    // A new capture starts from zero.
+    mgr.set_loss_baseline_for_test(props(11, 22, 34), false);
+    mgr.set_loss_baseline_for_test(props(1, 2, 8), true);
+    STUTTO_ASSERT(counts_are(0, 0, 0));
+}
+
+static void test_refresh_loss_counts_reports_failure() {
+    std::cout << "[TEST] A failed loss query is reported...\n";
+    FlightRecorder recorder(1024);
+    TriggerEngine engine(TriggerConfig{}, get_qpc_frequency());
+    EtwSessionManager mgr;
+    const auto refresh = [&](bool capturing, TRACEHANDLE user, TRACEHANDLE kernel) {
+        mgr.bind_capture_for_test(&recorder, &engine, capturing, /*user_prov_active=*/true, /*kernel_prov_active=*/true);
+        mgr.set_session_handles_for_test(user, kernel, 0, 0);
+        return mgr.refresh_loss_counts();
+    };
+    constexpr TRACEHANDLE UNKNOWN = 0x7FFF;  // Windows knows no such session
+    // A session that is not running has nothing to report, which is not a failure.
+    STUTTO_ASSERT(refresh(false, UNKNOWN, UNKNOWN));
+    STUTTO_ASSERT(refresh(true, 0, 0));
+    STUTTO_ASSERT(!refresh(true, UNKNOWN, 0));
+    STUTTO_ASSERT(!refresh(true, 0, UNKNOWN));
+    STUTTO_ASSERT(!refresh(true, UNKNOWN, UNKNOWN));
+
+    mgr.set_session_handles_for_test(0, 0, 0, 0);
+    mgr.bind_capture_for_test(nullptr, nullptr, false);
+}
+
 static void test_session_manager_initial_state() {
     std::cout << "[TEST] EtwSessionManager initial state and default config...\n";
 
@@ -5746,6 +5806,8 @@ int main() {
     std::cout << "=== Stuttometer ETW Session Manager Tests ===\n";
     try {
         test_session_manager_initial_state();
+        test_undelivered_buffers_have_their_own_count();
+        test_refresh_loss_counts_reports_failure();
         test_swapchain_key_and_thread_key_uniqueness();
         test_multithreaded_dxgi_present_pacing();
         test_orphaned_present_stop_fallback();

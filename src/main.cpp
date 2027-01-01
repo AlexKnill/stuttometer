@@ -632,11 +632,11 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
                 try {
                     uint64_t drops = 0;
                     const bool is_stall = (trigger_info.source == stuttometer::TriggerSource::SYSTEM_STALL);
-                    const bool events_complete = stuttometer::session_helpers::capture_trigger_snapshot(
-                        session_mgr, flight_recorder, from_qpc, to_qpc, snapshot_buffer, drops,
-                        is_stall ? stuttometer::session_helpers::STALL_DRAIN_BUDGET_MS : stuttometer::POST_TRIGGER_DRAIN_BUDGET_MS);
+                    stuttometer::session_helpers::StallEvidence stall_evidence;
                     if (is_stall) {
-                        session_mgr.refresh_loss_counts();
+                        stall_evidence = stall_watch.capture(flight_recorder, from_qpc, to_qpc, snapshot_buffer, drops);
+                    } else {
+                        stuttometer::session_helpers::capture_trigger_snapshot(session_mgr, flight_recorder, from_qpc, to_qpc, snapshot_buffer, drops);
                     }
 
                     stuttometer::ProviderContext p_ctx = stuttometer::session_helpers::build_provider_context(session_mgr, etw_config);
@@ -651,7 +651,7 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
 
                     std::optional<stuttometer::SystemStallAnalysis> stall_analysis;
                     if (is_stall) {
-                        stall_analysis = stall_watch.analyze(trigger_info, from_qpc, events_complete, drops, snapshot_buffer, flight_recorder, p_ctx);
+                        stall_analysis = stall_watch.analyze(trigger_info, from_qpc, stall_evidence, snapshot_buffer, p_ctx);
                     }
 
                     uint64_t unpaired_evicts = session_mgr.unpaired_evictions();

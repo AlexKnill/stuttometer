@@ -923,11 +923,11 @@ void GuiController::session_worker_loop(GuiConfig config) {
             try {
                 uint64_t drops = 0;
                 const bool is_stall = (trigger_info.source == TriggerSource::SYSTEM_STALL);
-                const bool events_complete = session_helpers::capture_trigger_snapshot(
-                    *session_mgr, flight_recorder, from_qpc, to_qpc, snapshot_buffer, drops,
-                    is_stall ? session_helpers::STALL_DRAIN_BUDGET_MS : POST_TRIGGER_DRAIN_BUDGET_MS);
+                session_helpers::StallEvidence stall_evidence;
                 if (is_stall) {
-                    session_mgr->refresh_loss_counts();
+                    stall_evidence = stall_watch.capture(flight_recorder, from_qpc, to_qpc, snapshot_buffer, drops);
+                } else {
+                    session_helpers::capture_trigger_snapshot(*session_mgr, flight_recorder, from_qpc, to_qpc, snapshot_buffer, drops);
                 }
 
                 ProviderContext p_ctx = session_helpers::build_provider_context(*session_mgr, etw_config);
@@ -942,7 +942,7 @@ void GuiController::session_worker_loop(GuiConfig config) {
 
                 std::optional<SystemStallAnalysis> stall_analysis;
                 if (is_stall) {
-                    stall_analysis = stall_watch.analyze(trigger_info, from_qpc, events_complete, drops, snapshot_buffer, flight_recorder, p_ctx);
+                    stall_analysis = stall_watch.analyze(trigger_info, from_qpc, stall_evidence, snapshot_buffer, p_ctx);
                 }
 
                 uint64_t unpaired_evicts = session_mgr->unpaired_evictions();

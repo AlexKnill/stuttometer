@@ -182,6 +182,12 @@ inline SystemStallAnalysis analyze_captured_stall(
     return analyze_system_stall(in, monitor.beats_since(from_qpc), events);
 }
 
+// What is known about the events captured for a stall.
+struct StallEvidence {
+    bool events_complete{false};  // the kernel events were all in before the wait ran out
+    bool events_lost{true};       // some are missing, or their loss counts could not be read
+};
+
 // Stall detection for one capture. It belongs to the session loop: create it once the capture runs, and call
 // stop() before the capture ends.
 class StallWatch {
@@ -205,7 +211,7 @@ public:
         record_loss();
         if (!heartbeat_checked_) {
             heartbeat_checked_ = true;  // not in the constructor: the heartbeat threads need a moment to start
-            warn_without_heartbeat();
+            warn_if_too_few_heartbeats();
         }
     }
 
@@ -213,21 +219,37 @@ public:
         if (offer_next_stall(monitor_.queue(), engine)) ++taken_unreported_;
     }
 
-    // Explains a stall report. events is a snapshot taken from recorder before this call. ctx must hold fresh loss
-    // totals. Its loss since the previous report, which may be hours old, is replaced with the loss since from_qpc.
-    SystemStallAnalysis analyze(const TriggerInfo& trigger, uint64_t from_qpc, bool events_complete,
-                                uint64_t ring_drops, const std::vector<EtwEventRecord>& events,
-                                const FlightRecorder& recorder, ProviderContext& ctx)
+    // Call first for a stall report. Captures its events like capture_trigger_snapshot and updates the session's
+    // loss counts.
+    StallEvidence capture(FlightRecorder& recorder, uint64_t from_qpc, uint64_t to_qpc,
+                          std::vector<EtwEventRecord>& events, uint64_t& out_drops)
     {
+        // Before anything can throw: a failed report is logged as such, and this stall no longer waits.
         if (taken_unreported_ > 0) --taken_unreported_;
-        // Without this, overwritten events would look like a freeze.
-        if (recorder.kernel_overwritten_since(from_qpc)) ++ring_drops;
-        const LossCounts lost = losses_.lost_since(from_qpc, {ctx.etw_events_lost, ctx.etw_buffers_lost});
+        StallEvidence evidence;
+        evidence.events_complete = capture_trigger_snapshot(
+            session_mgr_, recorder, from_qpc, to_qpc, events, out_drops, STALL_DRAIN_BUDGET_MS);
+        const bool counts_known = session_mgr_.refresh_loss_counts();
+        evidence.events_lost = !counts_known || out_drops > 0 || recorder.kernel_overwritten_since(from_qpc);
+        return evidence;
+    }
+
+    // Explains a stall report. ctx must hold the loss totals from after capture(). Its loss since the previous
+    // report, which may be hours old, is replaced with the loss since from_qpc.
+    SystemStallAnalysis analyze(const TriggerInfo& trigger, uint64_t from_qpc, const StallEvidence& evidence,
+                                const std::vector<EtwEventRecord>& events, ProviderContext& ctx) const
+    {
+        const LossCounts lost = losses_.lost_since(
+            from_qpc, {ctx.etw_events_lost, ctx.etw_buffers_lost + session_mgr_.undelivered_buffers()});
         ctx.etw_events_lost_delta = lost.events;
         ctx.etw_buffers_lost_delta = lost.buffers;
+        // Missing events look like a freeze, so any doubt counts as a loss.
+        const bool events_lost = evidence.events_lost || !losses_.covers(from_qpc);
         return analyze_captured_stall(trigger, from_qpc, qpc_freq_, monitor_, ctx.kernel_dpc_active,
-                                      events_complete, lost, ring_drops, events);
+                                      evidence.events_complete, lost, events_lost ? 1 : 0, events);
     }
+
+    void record_loss_for_test(uint64_t qpc, LossCounts counts) noexcept { losses_.record(qpc, counts); }
 
     void stop() {
         monitor_.stop();
@@ -244,17 +266,22 @@ public:
 
 private:
     void record_loss() noexcept {
+        // If this fails, the sample is too low. An earlier loss then counts as later, which is the safe side.
         session_mgr_.refresh_loss_counts();
         // Timed after the query, so that a loss in between counts as later.
-        losses_.record(get_current_qpc(), {session_mgr_.events_lost(), session_mgr_.buffers_lost()});
+        losses_.record(get_current_qpc(), {session_mgr_.events_lost(),
+                                           session_mgr_.buffers_lost() + session_mgr_.undelivered_buffers()});
     }
 
-    void warn_without_heartbeat() const {
+    void warn_if_too_few_heartbeats() const {
         if (monitor_.start_qpc() == 0 || !monitor_.heartbeat_on()) return;
         const std::vector<CoreBeats> cores = monitor_.beats_since(get_current_qpc());
-        if (std::any_of(cores.begin(), cores.end(), [](const CoreBeats& core) { return core.pinned; })) return;
-        std::osyncstream(std::cerr) << "[STALL] Warning: No CPU core has a working heartbeat. "
-                                    << "System stalls are reported, but not which cores stopped.\n";
+        const auto working = static_cast<size_t>(
+            std::count_if(cores.begin(), cores.end(), [](const CoreBeats& core) { return core.pinned; }));
+        if (enough_cores(working, cores.size())) return;
+        std::osyncstream(std::cerr) << "[STALL] Warning: Only " << working << " of " << cores.size()
+                                    << " CPU cores have a working heartbeat. "
+                                    << "System stalls are reported, but their cause cannot be judged.\n";
     }
 
     EtwSessionManager& session_mgr_;
@@ -263,7 +290,7 @@ private:
     SystemStallMonitor monitor_;
     std::chrono::steady_clock::time_point last_update_{std::chrono::steady_clock::now()};
     bool heartbeat_checked_{false};
-    uint64_t taken_unreported_{0};  // taken by the engine, but not analyzed yet
+    uint64_t taken_unreported_{0};  // taken by the engine, but its report has not begun
 };
 
 inline bool save_per_trigger_reports(

@@ -81,6 +81,10 @@ public:
     // Returns `now` with no samples, or when either count went down.
     LossCounts lost_since(uint64_t from_qpc, LossCounts now) const noexcept;
 
+    // Whether lost_since(from_qpc) is exact or too high, never too low. Until a sample is discarded, the history
+    // goes back to the start of the capture.
+    bool covers(uint64_t from_qpc) const noexcept;
+
 private:
     struct Sample {
         uint64_t qpc{0};
@@ -110,6 +114,9 @@ enum class StallReason : uint8_t {
 
 std::string_view to_string(StallVerdict v) noexcept;
 std::string_view to_string(StallReason r) noexcept;
+
+// Whether enough cores have a usable heartbeat to judge a stall: at least 75%, and never none.
+bool enough_cores(size_t usable, size_t total) noexcept;
 
 // The heartbeat of one core.
 struct CoreBeats {
