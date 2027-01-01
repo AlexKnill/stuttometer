@@ -160,7 +160,7 @@ The report states the limits of its evidence. "Long" and "quiet" mean silent for
 | `all_cores_silent` | Windows was also quiet in the baseline | This is less certain |
 | `interrupts_running` | Long event silence | For how long Windows recorded nothing, and that a firmware freeze cannot be ruled out. The busiest program is not named, because few samples are left |
 | `interrupts_running` | Heartbeat off | Only Stuttometer is known to have been held up, not other programs |
-| `some_cores_silent` | Long event silence, and a long time with no beat from any judged core | Every core stopped responding for part of the stall, for how long Windows recorded nothing, and that a firmware freeze cannot be ruled out |
+| `some_cores_silent` | Long event silence, a long time with no beat from any judged core, and a long gap between beats on every core, judged or not | Every core stopped responding for part of the stall, for how long Windows recorded nothing, and that a firmware freeze cannot be ruled out |
 
 ### Naming the busy program
 

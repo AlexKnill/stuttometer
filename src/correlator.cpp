@@ -248,6 +248,14 @@ constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
     return std::max(0.0, std::min(call_end_ms, 0.0) - std::max(call_start_ms, -stall_ms));
 }
 
+// Whether every core, judged or not, went without a beat for more than half of the stall, and the judged ones did so
+// at the same time.
+[[nodiscard]] inline bool all_beats_mostly_silent(const SystemStallAnalysis& stall) noexcept {
+    return stall.beat_silence_ms * 2.0 > stall.gap_ms && !stall.cores.empty() &&
+        std::all_of(stall.cores.begin(), stall.cores.end(),
+                    [&](const CoreStallInfo& core) { return core.longest_gap_ms * 2.0 > stall.gap_ms; });
+}
+
 // What a report says about the stall itself, including what was not measured.
 [[nodiscard]] inline std::string stall_summary(const std::optional<SystemStallAnalysis>& analysis) {
     const StallVerdict verdict = analysis ? analysis->verdict : StallVerdict::INCONCLUSIVE;
@@ -292,7 +300,7 @@ constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
         }
         case StallVerdict::SOME_CORES_SILENT:
             // In a full stop, a beat just before or after it can leave a core silent for too short a time.
-            if (silent && analysis->beat_silence_ms * 2.0 > analysis->gap_ms) {
+            if (silent && all_beats_mostly_silent(*analysis)) {
                 return "Every CPU core stopped responding for at least part of the stall. " + recorded_nothing
                     + ", so a firmware freeze cannot be ruled out.";
             }

@@ -380,8 +380,10 @@ static void test_blackout_text() {
 
 static void test_some_cores_text() {
     std::cout << "[TEST] The text when only some cores were silent for long enough...\n";
-    const auto text = [](double beat_silence_ms, double event_silence_ms) {
+    const auto text = [](double beat_silence_ms, double event_silence_ms, std::vector<double> core_gaps_ms = {170.0, 181.0}) {
         SystemStallAnalysis a = analysis_with(StallVerdict::SOME_CORES_SILENT);
+        a.cores.resize(core_gaps_ms.size());
+        for (size_t i = 0; i < core_gaps_ms.size(); ++i) a.cores[i].longest_gap_ms = core_gaps_ms[i];
         a.beat_silence_ms = beat_silence_ms;
         a.event_silence_ms = event_silence_ms;
         return correlate_stall(a).diagnoses[0].summary;
@@ -393,7 +395,10 @@ static void test_some_cores_text() {
     // Both silences must be longer than half of the 188 ms stall.
     STUTTO_ASSERT(text(94.0, 166.6) == some_cores);
     STUTTO_ASSERT(text(166.6, 94.0) == some_cores);
-    STUTTO_ASSERT(text(94.1, 94.1) ==
+    // So must the longest gap of every core, judged or not.
+    STUTTO_ASSERT(text(170.0, 166.6, {94.0, 181.0}) == some_cores);
+    STUTTO_ASSERT(text(170.0, 166.6, {}) == some_cores);
+    STUTTO_ASSERT(text(94.1, 94.1, {94.1, 181.0}) ==
         "Every CPU core stopped responding for at least part of the stall. Windows recorded nothing for 94 ms of that "
         "time, so a firmware freeze cannot be ruled out.");
     STUTTO_ASSERT(text(170.0, 166.6) ==
@@ -1959,6 +1964,23 @@ static void test_verdict_needs_one_shared_silence() {
     STUTTO_ASSERT(is(s, StallVerdict::SOME_CORES_SILENT));
 }
 
+#ifdef _WIN32
+static void test_text_when_unjudged_cores_keep_beating() {
+    std::cout << "[TEST] The text when cores that are not judged kept beating...\n";
+    Scene s = everything_stops();
+    const Scene running = make_scene();
+    for (size_t i = 0; i < 3; ++i) {
+        s.cores[i] = running.cores[i];
+        s.cores[i].pinned = false;
+    }
+    const SystemStallAnalysis a = analyze(s);
+    STUTTO_ASSERT(a.verdict == StallVerdict::SOME_CORES_SILENT);
+    STUTTO_ASSERT(close_to(a.beat_silence_ms, 188.0) && close_to(a.event_silence_ms, 188.0));
+    STUTTO_ASSERT(correlate_stall(a).diagnoses[0].summary ==
+                  "Some CPU cores stopped responding while others kept running.");
+}
+#endif
+
 static void test_verdict_incomplete_events() {
     std::cout << "[TEST] Events that were not all in yet...\n";
     Scene s = everything_stops();
@@ -2073,6 +2095,7 @@ int main() {
     test_held_up_text();
     test_blackout_text();
     test_some_cores_text();
+    test_text_when_unjudged_cores_keep_beating();
     test_diagnosis_names_busiest_program();
     test_stall_details_come_first();
     test_driver_call_ranking_limits();
