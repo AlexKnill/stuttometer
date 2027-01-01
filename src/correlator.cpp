@@ -1716,8 +1716,8 @@ DiagnosticReport CorrelationEngine::correlate(
             blackout.factors = { 1.0, 1.0, 1.0 };
             blackout.summary = "All CPU cores stopped at once. A firmware interrupt (SMI) or hypervisor stall is likely.";
             hypotheses.insert(hypotheses.begin(), std::move(blackout));  // first, so it wins ties
-        } else if (hypotheses.empty()) {
-            Diagnosis unexplained;
+        } else {
+            Diagnosis unexplained;  // always listed, so that another finding never hides the verdict
             unexplained.hypothesis = "system_stall_unexplained";
             unexplained.confidence = 0.30;
             unexplained.summary = unexplained_stall_summary(report.system_stall);
@@ -1836,6 +1836,11 @@ DiagnosticReport CorrelationEngine::correlate(
     // Stable sort hypotheses descending by confidence and assign ranks
     std::stable_sort(hypotheses.begin(), hypotheses.end(), [](const Diagnosis& a, const Diagnosis& b) {
         return a.confidence > b.confidence;
+    });
+
+    // The stall details describe the stall rather than explain it, so every finding comes before them.
+    std::stable_partition(hypotheses.begin(), hypotheses.end(), [](const Diagnosis& d) {
+        return d.hypothesis != "system_stall_unexplained";
     });
 
     for (size_t i = 0; i < hypotheses.size(); ++i) {

@@ -29,9 +29,9 @@ static void test_system_stall_labels_and_severity() {
     STUTTO_ASSERT(trigger_source_to_string(TriggerSource::SYSTEM_STALL) == "SYSTEM_STALL");
     STUTTO_ASSERT(display::trigger_source_display("SYSTEM_STALL") == "System stall");
     STUTTO_ASSERT(trigger_reason_to_string(TriggerReason::SYSTEM_STALL) == "SYSTEM_STALL");
-    STUTTO_ASSERT(display::trigger_reason_display("SYSTEM_STALL") == "System stall");
+    STUTTO_ASSERT(display::trigger_reason_display("SYSTEM_STALL") == "Response gap");
     STUTTO_ASSERT(display::hypothesis_display("system_wide_execution_blackout") == "All CPU cores stopped");
-    STUTTO_ASSERT(display::hypothesis_display("system_stall_unexplained") == "System stall, cause unknown");
+    STUTTO_ASSERT(display::hypothesis_display("system_stall_unexplained") == "System stall details");
 
     TriggerInfo t{};
     t.source = TriggerSource::SYSTEM_STALL;
@@ -262,7 +262,12 @@ static void check_no_blackout_claim(const SystemStallAnalysis& a, bool pass_anal
     STUTTO_ASSERT(alone.system_stall.has_value() == pass_analysis);
 
     const DiagnosticReport with_dpc = correlate_stall(end, analysis, {dpc_before(end, 100.0, 4500)});
+    STUTTO_ASSERT(with_dpc.diagnoses.size() == 2);
     STUTTO_ASSERT(with_dpc.diagnoses[0].hypothesis == "dpc_isr_spike");
+    STUTTO_ASSERT(with_dpc.diagnoses[1].hypothesis == "system_stall_unexplained");
+    STUTTO_ASSERT(with_dpc.diagnoses[1].rank == 2);
+    STUTTO_ASSERT(with_dpc.diagnoses[1].confidence == 0.30);
+    STUTTO_ASSERT(with_dpc.diagnoses[1].summary == summary);
     for (const Diagnosis& d : with_dpc.diagnoses) {
         STUTTO_ASSERT(d.hypothesis != "system_wide_execution_blackout");
         STUTTO_ASSERT(d.hypothesis != "unprofiled_hardware_or_smi_stall");
@@ -299,6 +304,45 @@ static void test_diagnosis_names_busiest_program() {
     STUTTO_ASSERT(summary_with_busiest(4, 0.24) == kInterruptsSummary);
     // Rounds to 25%, but is below it.
     STUTTO_ASSERT(summary_with_busiest(4, 0.249) == kInterruptsSummary);
+
+    // Another finding comes first, but does not hide the program.
+    SystemStallAnalysis a = analysis_with(StallVerdict::INTERRUPTS_RUNNING);
+    a.busiest.resize(1);
+    a.busiest[0].pid = 4;
+    a.busiest[0].share = 0.60;
+    const uint64_t end = a.stall.end_qpc;
+    const DiagnosticReport r = correlate_stall(a, {dpc_before(end, 100.0, 4500)});
+    STUTTO_ASSERT(r.diagnoses.size() == 2);
+    STUTTO_ASSERT(r.diagnoses[0].hypothesis == "dpc_isr_spike");
+    STUTTO_ASSERT(r.diagnoses[1].summary ==
+                  kInterruptsSummary + " Most active program: System (60% of CPU samples).");
+}
+
+static void test_stall_details_come_last() {
+    std::cout << "[TEST] The stall details come after findings that score even lower...\n";
+    const SystemStallAnalysis a = analysis_with(StallVerdict::INCONCLUSIVE);
+    EtwEventRecord paging{};
+    paging.category = static_cast<uint16_t>(EventCategory::DXGKRNL_VRAM_PAGING);
+    paging.flags = EventFlags::VRAM_DEMOTED_COMMITMENT;
+    paging.auxiliary_data = 8ULL * 1024 * 1024;
+    paging.pid = 200;
+    paging.qpc_timestamp = a.stall.end_qpc - ticks(1000.0);
+
+    // The engine never sets a target for a stall; here it pushes the paging score below 0.30.
+    TriggerInfo t{};
+    t.source = TriggerSource::SYSTEM_STALL;
+    t.duration_ms = 188.0;
+    t.trigger_timestamp_qpc = a.stall.end_qpc;
+    t.target_pid = 100;
+    CorrelateOptions options;
+    options.system_stall = &a;
+    const DriverSymbolResolver resolver;
+    const DiagnosticReport r = CorrelationEngine(resolver).correlate({paging}, t, get_qpc_frequency(), options);
+    STUTTO_ASSERT(r.diagnoses.size() == 2);
+    STUTTO_ASSERT(r.diagnoses[0].hypothesis == "vram_exhaustion_paging_stall");
+    STUTTO_ASSERT(r.diagnoses[0].confidence < 0.30);
+    STUTTO_ASSERT(r.diagnoses[1].hypothesis == "system_stall_unexplained");
+    STUTTO_ASSERT(r.diagnoses[1].rank == 2);
 }
 
 static void test_stall_json() {
@@ -1221,6 +1265,7 @@ int main() {
     test_diagnosis_all_cores_silent();
     test_diagnosis_other_verdicts();
     test_diagnosis_names_busiest_program();
+    test_stall_details_come_last();
     test_stall_json();
     test_stall_redaction();
     test_monitor_with_heartbeat();

@@ -145,7 +145,7 @@ constexpr std::array<std::wstring_view, kStrCount> kTable = {{
     /* ReasonCadenceJudder */          L"Cadence Judder",
     /* ReasonAudioUnderrun */          L"Audio Underrun",
     /* ReasonDwmCompositorGlitch */    L"DWM Compositor Glitch",
-    /* ReasonSystemStall */            L"System stall",
+    /* ReasonSystemStall */            L"Response gap",
 
     // Display Sources
     /* SourceDxgiPresent */            L"DXGI Present",
@@ -173,7 +173,7 @@ constexpr std::array<std::wstring_view, kStrCount> kTable = {{
     /* HypFramePacingJudder */         L"Presentation Frame Pacing Judder",
     /* HypUnprofiledHardwareSmi */     L"Unprofiled Hardware or Firmware SMI Stall",
     /* HypSystemWideBlackout */        L"All CPU cores stopped",
-    /* HypSystemStallUnexplained */    L"System stall, cause unknown",
+    /* HypSystemStallUnexplained */    L"System stall details",
     /* HypInsufficientEvidence */      L"Insufficient Diagnostic Evidence",
     /* HypUnattributed */              L"Unattributed Anomaly",
 
@@ -648,7 +648,7 @@ std::wstring_view tr_display_reason(std::string_view raw) noexcept {
     if (raw == "CADENCE_JUDDER" || raw == "Cadence Judder")                 return tr(StrId::ReasonCadenceJudder);
     if (raw == "AUDIO_BUFFER_UNDERRUN" || raw == "Audio Underrun")          return tr(StrId::ReasonAudioUnderrun);
     if (raw == "DWM_COMPOSITOR_GLITCH" || raw == "DWM Compositor Glitch")   return tr(StrId::ReasonDwmCompositorGlitch);
-    if (raw == "SYSTEM_STALL" || raw == "System stall")                     return tr(StrId::ReasonSystemStall);
+    if (raw == "SYSTEM_STALL" || raw == "Response gap")                     return tr(StrId::ReasonSystemStall);
     if (raw == "NONE" || raw == "None" || raw.empty())                      return tr(StrId::None);
     return {};
 }
