@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -139,6 +140,7 @@ struct BusyProcess {
     uint32_t pid{0};
     uint32_t samples{0};
     double share{0.0};  // 0 to 1, of all samples in the stall
+    std::string process{};  // left empty by analyze_system_stall; the correlator looks it up
 };
 
 struct SystemStallAnalysis {

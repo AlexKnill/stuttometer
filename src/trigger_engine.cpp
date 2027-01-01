@@ -256,12 +256,19 @@ bool TriggerEngine::initiate_trigger_atomic(
     uint16_t judder_max_swing_q100,
     uint32_t audio_origin_pid
 ) noexcept {
+    // A stall is offered again later, so turning it away loses nothing.
+    const auto count_suppressed = [&]() noexcept {
+        if (src != TriggerSource::SYSTEM_STALL) {
+            suppressed_triggers_.fetch_add(1, std::memory_order_relaxed);
+        }
+    };
+
     // ---- Symmetric Suppression Check (before severity gate) ----
     // Events arriving while not ARMED (CLAIMED / COLLECTING_POST / FROZEN / COOLDOWN)
     // must be counted as suppressed regardless of severity, rather than inflating
     // filtered_reports_ / minor_stutters during cooldown or active capture.
     if (state_.load(std::memory_order_acquire) != TriggerState::ARMED) {
-        suppressed_triggers_.fetch_add(1, std::memory_order_relaxed);
+        count_suppressed();
         return false;
     }
 
@@ -299,7 +306,7 @@ bool TriggerEngine::initiate_trigger_atomic(
         if (!state_.compare_exchange_strong(expected, TriggerState::CLAIMED,
                                             std::memory_order_acq_rel, std::memory_order_acquire)) {
             writer_lock_.clear(std::memory_order_release);
-            suppressed_triggers_.fetch_add(1, std::memory_order_relaxed);
+            count_suppressed();
             return false;
         }
         my_gen = claim_generation_.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -322,6 +329,10 @@ bool TriggerEngine::initiate_trigger_atomic(
         effective_post = is_eligible
             ? std::max(post_window_qpc_, probe_qpc_)
             : post_window_qpc_;
+        if (src == TriggerSource::SYSTEM_STALL) {
+            // With the screen off, a healthy PC can record nothing for 500 ms.
+            effective_post = std::max(post_window_qpc_, qpc_1s_delta_);
+        }
 
         post_already_elapsed =
             (src == TriggerSource::FRAME_PACING_JUDDER &&
@@ -362,7 +373,7 @@ bool TriggerEngine::initiate_trigger_atomic(
         if (claim_generation_.load(std::memory_order_acquire) != my_gen ||
             state_.load(std::memory_order_acquire) != TriggerState::CLAIMED) {
             writer_lock_.clear(std::memory_order_release);
-            suppressed_triggers_.fetch_add(1, std::memory_order_relaxed);
+            count_suppressed();
             return false;
         }
 
@@ -899,6 +910,21 @@ bool TriggerEngine::on_audio_glitch(uint32_t pid, uint32_t /*tid*/, uint32_t gli
     );
 }
 
+bool TriggerEngine::on_system_stall(const SystemStall& s) noexcept {
+    if (state_.load(std::memory_order_acquire) != TriggerState::ARMED) {
+        return false;
+    }
+    return initiate_trigger_atomic(
+        TriggerSource::SYSTEM_STALL,
+        TriggerReason::SYSTEM_STALL,
+        s.end_qpc,
+        qpc_delta_to_ms(s.end_qpc - s.start_qpc, qpc_freq_),
+        /*pid=*/0,
+        /*tid=*/0,
+        /*cpu_index=*/0
+    );
+}
+
 bool TriggerEngine::poll_state(
     uint64_t current_qpc,
     TriggerInfo& out_trigger,
@@ -1002,6 +1028,9 @@ bool TriggerEngine::poll_state(
             const double max_pre_ms = PAUSE_CEILING_MS + config_.window_pre_ms;
             const double needed_pre_ms = std::min(out_trigger.duration_ms + 50.0, max_pre_ms);
             pre_qpc = std::max(base_pre_qpc, ms_to_qpc_delta(needed_pre_ms, qpc_freq_));
+        } else if (trig_src == TriggerSource::SYSTEM_STALL) {
+            // The stall and the second before it, whatever the configured window.
+            pre_qpc = ms_to_qpc_delta(std::min(out_trigger.duration_ms + 1000.0, 6000.0), qpc_freq_);
         }
 
         out_from_qpc = (trig_qpc > pre_qpc) ? (trig_qpc - pre_qpc) : 0;

@@ -45,8 +45,8 @@ std::string scrub_base_hex_addresses(std::string_view text) {
 nlohmann::json JsonReporter::to_json(const DiagnosticReport& report, bool redact, IdRemapper* remapper) const {
     nlohmann::json root;
 
-    // Note: DiagnosticReport uses Schema 1.6.
-    root["schema_version"] = report.schema_version.empty() ? "1.6" : report.schema_version;
+    // Note: DiagnosticReport uses Schema 1.7.
+    root["schema_version"] = report.schema_version.empty() ? "1.7" : report.schema_version;
     root["tool_version"]   = report.tool_version.empty() ? std::string(TOOL_VERSION) : report.tool_version;
     root["timestamp_utc"]  = report.timestamp_utc;
 
@@ -222,6 +222,55 @@ nlohmann::json JsonReporter::to_json(const DiagnosticReport& report, bool redact
             {"stutter_evidence_dominant", report.event_context.stutter_evidence_dominant}
         }}
     };
+
+    // System stall evidence (v1.7), only for SYSTEM_STALL triggers
+    if (report.system_stall) {
+        const SystemStallAnalysis& stall = *report.system_stall;
+        const bool beats_measured = stall.heartbeat_on &&
+            std::any_of(stall.cores.begin(), stall.cores.end(), [](const CoreStallInfo& c) { return c.judged; });
+        const bool events_measured =
+            stall.reason != StallReason::KERNEL_TRACE_OFF && stall.reason != StallReason::EVENTS_LATE;
+        // A silence that was not measured is null: 0 would read as "never silent".
+        const auto silence = [](bool measured, double ms) {
+            return measured ? nlohmann::json(ms) : nlohmann::json(nullptr);
+        };
+
+        nlohmann::json cores_arr = nlohmann::json::array();
+        for (size_t i = 0; i < stall.cores.size(); ++i) {
+            const CoreStallInfo& core = stall.cores[i];
+            cores_arr.push_back({
+                {"core", i},
+                {"judged", core.judged},
+                {"stopped", core.stopped},
+                {"beats", core.beats},
+                {"samples", core.samples},
+                {"longest_gap_ms", core.longest_gap_ms}
+            });
+        }
+        nlohmann::json busiest_arr = nlohmann::json::array();
+        for (const BusyProcess& busy : stall.busiest) {
+            busiest_arr.push_back({
+                {"pid", redact ? active_remapper->map_id(busy.pid) : busy.pid},
+                {"process", sanitize_prose(busy.process)},
+                {"samples", busy.samples},
+                {"share_pct", busy.share * 100.0}
+            });
+        }
+        root["system_stall"] = {
+            {"gap_ms", stall.gap_ms},
+            {"start_qpc", stall.stall.start_qpc},
+            {"end_qpc", stall.stall.end_qpc},
+            {"verdict", to_string(stall.verdict)},
+            {"reason", to_string(stall.reason)},
+            {"heartbeat_on", stall.heartbeat_on},
+            {"samples_working", stall.samples_working},
+            {"beat_silence_ms", silence(beats_measured, stall.beat_silence_ms)},
+            {"event_silence_ms", silence(events_measured, stall.event_silence_ms)},
+            {"baseline_event_silence_ms", silence(events_measured, stall.baseline_event_silence_ms)},
+            {"cores", std::move(cores_arr)},
+            {"busiest", std::move(busiest_arr)}
+        };
+    }
 
     // Statistics and telemetry
     root["statistics"] = {

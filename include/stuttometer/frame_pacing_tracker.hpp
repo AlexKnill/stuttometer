@@ -47,7 +47,8 @@ enum class TriggerReason : uint8_t {
     STATISTICAL_OUTLIER   = 3, // Reserved/unused; retained for NDJSON id 3 schema stability
     CADENCE_JUDDER        = 4,
     AUDIO_BUFFER_UNDERRUN = 5,
-    DWM_COMPOSITOR_GLITCH = 6
+    DWM_COMPOSITOR_GLITCH = 6,
+    SYSTEM_STALL          = 7
 };
 
 inline std::string_view trigger_reason_to_string(TriggerReason r) noexcept {
@@ -58,6 +59,7 @@ inline std::string_view trigger_reason_to_string(TriggerReason r) noexcept {
         case TriggerReason::CADENCE_JUDDER:        return "CADENCE_JUDDER";
         case TriggerReason::AUDIO_BUFFER_UNDERRUN: return "AUDIO_BUFFER_UNDERRUN";
         case TriggerReason::DWM_COMPOSITOR_GLITCH: return "DWM_COMPOSITOR_GLITCH";
+        case TriggerReason::SYSTEM_STALL:          return "SYSTEM_STALL";
         default:                                   return "NONE";
     }
 }

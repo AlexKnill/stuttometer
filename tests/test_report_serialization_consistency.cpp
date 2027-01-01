@@ -342,14 +342,14 @@ static void test_cli_to_json_profile_string_mapping() {
 }
 
 static void test_schema_1_5_report_and_event_context_serialization() {
-    std::cout << "[TEST] Validating Schema 1.6 Default Serialization & Event Context Shape...\n";
+    std::cout << "[TEST] Validating Schema 1.7 Default Serialization & Event Context Shape...\n";
 
     stuttometer::JsonReporter reporter;
     stuttometer::DiagnosticReport default_report;
 
-    // 1. Default-constructed report must serialize with schema_version 1.6
+    // 1. Default-constructed report must serialize with schema_version 1.7
     auto root_default = reporter.to_json(default_report, false);
-    STUTTO_ASSERT(root_default["schema_version"] == "1.6");
+    STUTTO_ASSERT(root_default["schema_version"] == "1.7");
     STUTTO_ASSERT(root_default.contains("event_context"));
     STUTTO_ASSERT(root_default["event_context"]["classification"] == "UNCLASSIFIED");
     STUTTO_ASSERT(root_default["event_context"]["confidence"] == 0.0);
@@ -378,7 +378,7 @@ static void test_schema_1_5_report_and_event_context_serialization() {
     populated_report.event_context.stutter_evidence_dominant = false;
 
     auto root_pop = reporter.to_json(populated_report, false);
-    STUTTO_ASSERT(root_pop["schema_version"] == "1.6");
+    STUTTO_ASSERT(root_pop["schema_version"] == "1.7");
     STUTTO_ASSERT(root_pop["event_context"]["classification"] == "LOADING_SCREEN");
     STUTTO_ASSERT(root_pop["event_context"]["confidence"] == 0.85);
     STUTTO_ASSERT(root_pop["event_context"]["policy_applied"] == false);
@@ -386,7 +386,7 @@ static void test_schema_1_5_report_and_event_context_serialization() {
     STUTTO_ASSERT(root_pop["event_context"]["signals"]["disk_post_bytes"] == 4194304);
     STUTTO_ASSERT(root_pop["event_context"]["signals"]["voluntary_available"] == true);
 
-    std::cout << "  -> Schema 1.6 Report & Event Context Shape PASSED.\n";
+    std::cout << "  -> Schema 1.7 Report & Event Context Shape PASSED.\n";
 }
 
 int main() {

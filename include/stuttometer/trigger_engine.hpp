@@ -10,6 +10,7 @@
 #include "internal/set_associative_cache.hpp"
 #include "filtered_event_ring.hpp"
 #include "stuttometer/internal/transition_thresholds.hpp"
+#include "system_stall.hpp"
 
 namespace stuttometer {
 
@@ -130,6 +131,10 @@ public:
 
     // Evaluates AudioGlitch event (lock-free, zero-allocation, noexcept)
     bool on_audio_glitch(uint32_t pid, uint32_t tid, uint32_t glitch_count, uint64_t timestamp_qpc, uint8_t cpu_index = 0) noexcept;
+
+    // Reports a stall of the whole PC, whatever the target process is. Returns false while the engine is busy:
+    // the caller keeps the stall and offers it again, so it is not counted as suppressed.
+    bool on_system_stall(const SystemStall& s) noexcept;
 
     // Polls the state machine (called exclusively from the single analysis/monitoring thread)
     // Contract: Exactly one consumer thread must poll poll_state() to maintain single-consumer state transitions.

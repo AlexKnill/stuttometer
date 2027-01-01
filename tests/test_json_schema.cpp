@@ -397,14 +397,14 @@ static void test_comprehensive_pii_path_redaction() {
 }
 
 static void test_schema_1_5_report_and_event_context() {
-    std::cout << "[TEST] Validating Default Schema 1.6, Fallback Literal & EventContext Shape...\n";
+    std::cout << "[TEST] Validating Default Schema 1.7, Fallback Literal & EventContext Shape...\n";
     stuttometer::JsonReporter reporter;
 
     // 1. Default-constructed report
     stuttometer::DiagnosticReport default_report;
-    STUTTO_ASSERT(default_report.schema_version == "1.6");
+    STUTTO_ASSERT(default_report.schema_version == "1.7");
     auto j_default = reporter.to_json(default_report, false);
-    STUTTO_ASSERT(j_default["schema_version"] == "1.6");
+    STUTTO_ASSERT(j_default["schema_version"] == "1.7");
     STUTTO_ASSERT(j_default["statistics"].contains("etw_events_lost_since_last_trigger"));
     STUTTO_ASSERT(j_default["statistics"].contains("etw_buffers_lost_since_last_trigger"));
     STUTTO_ASSERT(j_default.contains("event_context"));
@@ -419,7 +419,7 @@ static void test_schema_1_5_report_and_event_context() {
     stuttometer::DiagnosticReport empty_schema_report;
     empty_schema_report.schema_version = "";
     auto j_empty = reporter.to_json(empty_schema_report, false);
-    STUTTO_ASSERT(j_empty["schema_version"] == "1.6");
+    STUTTO_ASSERT(j_empty["schema_version"] == "1.7");
 
     // 2b. Schema 1.6 additive fields & --redact-addresses
     {
@@ -472,7 +472,7 @@ static void test_schema_1_5_report_and_event_context() {
     auto j_loading = reporter.to_json(pop_report, false);
     STUTTO_ASSERT(j_loading["event_context"]["classification"] == "LOADING_SCREEN");
 
-    std::cout << "  -> Schema 1.6 & EventContext Shape in test_json_schema PASSED.\n";
+    std::cout << "  -> Schema 1.7 & EventContext Shape in test_json_schema PASSED.\n";
 }
 
 static void test_short_username_prose_guard() {

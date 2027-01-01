@@ -9,6 +9,7 @@ std::string_view trigger_reason_display(std::string_view raw) noexcept {
     if (raw == "CADENCE_JUDDER" || raw == "Cadence Judder")               return "Cadence Judder";
     if (raw == "AUDIO_BUFFER_UNDERRUN" || raw == "Audio Underrun")        return "Audio Underrun";
     if (raw == "DWM_COMPOSITOR_GLITCH" || raw == "DWM Compositor Glitch") return "DWM Compositor Glitch";
+    if (raw == "SYSTEM_STALL" || raw == "System stall")                   return "System stall";
     if (raw == "NONE" || raw == "None" || raw.empty())                    return "None";
     return raw;
 }

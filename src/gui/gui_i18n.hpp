@@ -135,6 +135,7 @@ enum class StrId : uint16_t {
     ReasonCadenceJudder,
     ReasonAudioUnderrun,
     ReasonDwmCompositorGlitch,
+    ReasonSystemStall,
 
     // Display Sources (from TriggerSource)
     SourceDxgiPresent,
@@ -347,6 +348,7 @@ enum class StrId : uint16_t {
     InspectorLblJudderSpan,
     InspectorLblAudioGlitch,
     InspectorLblStutterDuration,
+    InspectorLblStallDuration,
     InspectorLblCaptureWindow,
     InspectorLblProviderTier,
     InspectorLblEventContext,

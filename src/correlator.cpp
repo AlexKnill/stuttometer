@@ -129,8 +129,8 @@ struct HypothesisTagEntry {
     AttributionTag   tag;
 };
 
-constexpr std::array<HypothesisTagEntry, 15> kHypothesisTagTable = {{
-    // EXTERNAL_CONTENTION (8)
+constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
+    // EXTERNAL_CONTENTION (9)
     {"dpc_isr_spike",                        AttributionTag::EXTERNAL_CONTENTION},
     {"disk_io_stall",                        AttributionTag::EXTERNAL_CONTENTION},
     {"context_switch_interference",          AttributionTag::EXTERNAL_CONTENTION},
@@ -139,6 +139,7 @@ constexpr std::array<HypothesisTagEntry, 15> kHypothesisTagTable = {{
     {"low_memory_working_set_trim_stall",    AttributionTag::EXTERNAL_CONTENTION},
     {"physical_memory_allocation_latency",   AttributionTag::EXTERNAL_CONTENTION},
     {"unprofiled_hardware_or_smi_stall",     AttributionTag::EXTERNAL_CONTENTION},
+    {"system_wide_execution_blackout",       AttributionTag::EXTERNAL_CONTENTION},
     // GAME_ENGINE (6)
     {"gpu_pipeline_stall",                   AttributionTag::GAME_ENGINE},
     {"d3d12_shader_pso_compilation_stall",   AttributionTag::GAME_ENGINE},
@@ -234,6 +235,30 @@ constexpr std::array<HypothesisTagEntry, 15> kHypothesisTagTable = {{
     append("Disk", disk_ok);
     s += ").";
     return s;
+}
+
+[[nodiscard]] inline std::string unexplained_stall_summary(const std::optional<SystemStallAnalysis>& analysis) {
+    const StallVerdict verdict = analysis ? analysis->verdict : StallVerdict::INCONCLUSIVE;
+    switch (verdict) {
+        case StallVerdict::INTERRUPTS_RUNNING: {
+            std::string s = "Programs were held up on every core, but Windows was still handling interrupts. "
+                            "This points to software or a driver, not a firmware freeze.";
+            if (!analysis->busiest.empty() && analysis->busiest.front().share >= 0.25) {
+                const BusyProcess& top = analysis->busiest.front();
+                s += " Most active program: " + top.process + " ("
+                    + std::to_string(std::lround(top.share * 100.0)) + "% of CPU samples).";
+            }
+            return s;
+        }
+        case StallVerdict::SOME_CORES_SILENT:
+            return "Some CPU cores stopped responding while others kept running.";
+        case StallVerdict::CORES_ACTIVE:
+            return "Stuttometer was held up, but every CPU core kept running.";
+        case StallVerdict::ALL_CORES_SILENT:  // has its own hypothesis
+        case StallVerdict::INCONCLUSIVE:
+            break;
+    }
+    return "The PC stalled, but there was not enough evidence to say which cores stopped.";
 }
 
 } // anonymous namespace
@@ -1670,6 +1695,34 @@ DiagnosticReport CorrelationEngine::correlate(
            << "refresh rate.";
         diag.summary = ss.str();
         hypotheses.push_back(std::move(diag));
+    }
+
+    // 15.5 System Stall Verdict. This always leaves a hypothesis, so neither fallback below runs for a stall:
+    // only the verdict may say that every core stopped.
+    if (trigger.source == TriggerSource::SYSTEM_STALL) {
+        if (options.system_stall) {
+            report.system_stall = *options.system_stall;
+            for (BusyProcess& busy : report.system_stall->busiest) {
+                busy.process = get_process_name_by_pid(busy.pid);
+            }
+        }
+        if (report.system_stall && report.system_stall->verdict == StallVerdict::ALL_CORES_SILENT) {
+            Diagnosis blackout;
+            blackout.hypothesis = "system_wide_execution_blackout";
+            blackout.confidence = 0.95;
+            for (const Diagnosis& other : hypotheses) {
+                blackout.confidence = std::max(blackout.confidence, other.confidence);
+            }
+            blackout.factors = { 1.0, 1.0, 1.0 };
+            blackout.summary = "All CPU cores stopped at once. A firmware interrupt (SMI) or hypervisor stall is likely.";
+            hypotheses.insert(hypotheses.begin(), std::move(blackout));  // first, so it wins ties
+        } else if (hypotheses.empty()) {
+            Diagnosis unexplained;
+            unexplained.hypothesis = "system_stall_unexplained";
+            unexplained.confidence = 0.30;
+            unexplained.summary = unexplained_stall_summary(report.system_stall);
+            hypotheses.push_back(std::move(unexplained));
+        }
     }
 
     // 16. Constrained SMI / Unprofiled Hardware Gap Check

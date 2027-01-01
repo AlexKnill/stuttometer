@@ -3,8 +3,10 @@
 #include "event_types.hpp"
 #include "trigger_engine.hpp"
 #include "privilege_utils.hpp"
+#include "system_stall.hpp"
 #include "version.hpp"
 #include "internal/antimalware_path_resolver.hpp"
+#include <optional>
 #include <vector>
 #include <string>
 #include <string_view>
@@ -26,6 +28,7 @@ struct CorrelateOptions {
     uint32_t dwm_pid{0};
     double correlation_post_ms{-1.0};
     double configured_warn_ratio{0.0};
+    const SystemStallAnalysis* system_stall{nullptr};  // only for SYSTEM_STALL; null counts as inconclusive
 };
 
 struct CorrelatorThresholds {
@@ -265,7 +268,7 @@ struct EventContextInfo {
 }
 
 struct DiagnosticReport {
-    std::string schema_version{"1.6"};
+    std::string schema_version{"1.7"};
     std::string tool_version{TOOL_VERSION};
     std::string timestamp_utc;
     TriggerInfo trigger;
@@ -303,6 +306,8 @@ struct DiagnosticReport {
     uint32_t etw_buffers_lost{0};
 
     EventContextInfo event_context;
+
+    std::optional<SystemStallAnalysis> system_stall;  // only for SYSTEM_STALL triggers
 };
 
 [[nodiscard]] inline bool is_kernel_etw_degraded(const DiagnosticReport& report) noexcept {

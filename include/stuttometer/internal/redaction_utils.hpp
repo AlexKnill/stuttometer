@@ -458,6 +458,15 @@ inline std::string redact_diagnosis_summary(
     // numeric tokens do not break module/process matching (A-45).
     std::string s = diag.summary;
 
+    // The busiest programs of a stall. First, so that masking part of a name cannot hide the rest from the match.
+    if (report.system_stall) {
+        for (const BusyProcess& busy : report.system_stall->busiest) {
+            if (busy.process != "System") {
+                s = replace_token_ci(s, busy.process, "Process_REDACTED");
+            }
+        }
+    }
+
     auto mask_module_candidate = [&](std::string_view token) {
         while (!token.empty() && token.front() == ' ') token.remove_prefix(1);
         while (!token.empty() && token.back() == ' ') token.remove_suffix(1);

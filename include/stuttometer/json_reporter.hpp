@@ -16,7 +16,7 @@ public:
         : redact_addresses_(redact_addresses) {}
     ~JsonReporter() = default;
 
-    // Serializes report to nlohmann::json object conforming to schema v1.6.
+    // Serializes report to nlohmann::json object conforming to schema v1.7.
     // When redact is true, numeric PIDs/TIDs are deterministically remapped via remapper
     // (or a local per-report IdRemapper if nullptr) while paths/usernames are scrubbed.
     nlohmann::json to_json(const DiagnosticReport& report, bool redact = false, IdRemapper* remapper = nullptr) const;

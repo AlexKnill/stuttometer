@@ -145,6 +145,7 @@ constexpr std::array<std::wstring_view, kStrCount> kTable = {{
     /* ReasonCadenceJudder */          L"Cadence Judder",
     /* ReasonAudioUnderrun */          L"Audio Underrun",
     /* ReasonDwmCompositorGlitch */    L"DWM Compositor Glitch",
+    /* ReasonSystemStall */            L"System stall",
 
     // Display Sources
     /* SourceDxgiPresent */            L"DXGI Present",
@@ -357,6 +358,7 @@ constexpr std::array<std::wstring_view, kStrCount> kTable = {{
     /* InspectorLblJudderSpan */       L"JUDDER EPISODE SPAN:",
     /* InspectorLblAudioGlitch */      L"AUDIO GLITCH:",
     /* InspectorLblStutterDuration */  L"STUTTER DURATION:",
+    /* InspectorLblStallDuration */    L"STALL DURATION:",
     /* InspectorLblCaptureWindow */    L"CAPTURE WINDOW:",
     /* InspectorLblProviderTier */     L"PROVIDER TIER:",
     /* InspectorLblEventContext */     L"EVENT CONTEXT:",
@@ -646,6 +648,7 @@ std::wstring_view tr_display_reason(std::string_view raw) noexcept {
     if (raw == "CADENCE_JUDDER" || raw == "Cadence Judder")                 return tr(StrId::ReasonCadenceJudder);
     if (raw == "AUDIO_BUFFER_UNDERRUN" || raw == "Audio Underrun")          return tr(StrId::ReasonAudioUnderrun);
     if (raw == "DWM_COMPOSITOR_GLITCH" || raw == "DWM Compositor Glitch")   return tr(StrId::ReasonDwmCompositorGlitch);
+    if (raw == "SYSTEM_STALL" || raw == "System stall")                     return tr(StrId::ReasonSystemStall);
     if (raw == "NONE" || raw == "None" || raw.empty())                      return tr(StrId::None);
     return {};
 }

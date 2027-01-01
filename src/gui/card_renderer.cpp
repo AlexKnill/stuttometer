@@ -596,6 +596,7 @@ static void draw_card(
     };
 
     const bool is_audio_event = (report.trigger.source == TriggerSource::AUDIO_GLITCH);
+    const bool is_system_stall = (report.trigger.source == TriggerSource::SYSTEM_STALL);  // no frame, core or thread
     const bool is_judder =
         (report.trigger.source == TriggerSource::FRAME_PACING_JUDDER ||
          report.trigger.reason == TriggerReason::CADENCE_JUDDER);
@@ -639,7 +640,8 @@ static void draw_card(
                 wfmt(r_buf, L"%.2f", ratio);
                 dur_sub = i18n::tr_fmt(i18n::StrId::CardSpikeRatioFmt, {r_buf});
             } else {
-                dur_sub = std::wstring(i18n::tr(i18n::StrId::CardSingleFrameStall));
+                dur_sub = std::wstring(i18n::tr(is_system_stall
+                    ? i18n::StrId::SourceSystemStall : i18n::StrId::CardSingleFrameStall));
             }
         }
 
@@ -660,11 +662,11 @@ static void draw_card(
             ? (report.frame_timeline.empty() ? 0.0 : detail::compute_peak_duration(report))
             : detail::sanitize_ms(report.trigger.duration_ms);
 
-        if (is_audio_event || ref_dur_ms <= 0.0) {
+        if (is_audio_event || is_system_stall || ref_dur_ms <= 0.0) {
             fps_main = L"N/A";
             fps_sub  = std::wstring(i18n::tr(
                 is_audio_event ? i18n::StrId::CardAudioOnlyEvent
-                : (is_judder ? i18n::StrId::CardNoTimelineSamples : i18n::StrId::CardZeroFrameDuration)));
+                : (is_judder || is_system_stall ? i18n::StrId::CardNoTimelineSamples : i18n::StrId::CardZeroFrameDuration)));
             val_color = color_text_muted;
         } else if (!std::isfinite(report.trigger.baseline_fps) || report.trigger.baseline_fps <= 0.0) {
             const double stall_fps = 1000.0 / ref_dur_ms;
@@ -707,7 +709,9 @@ static void draw_card(
 
     // Col 4: Execution Thread
     {
-        std::wstring core_main = i18n::tr_fmt(i18n::StrId::CardCpuCoreFmt, {std::to_wstring(static_cast<int>(report.trigger.cpu_index))});
+        std::wstring core_main = is_system_stall
+            ? std::wstring(L"N/A")
+            : i18n::tr_fmt(i18n::StrId::CardCpuCoreFmt, {std::to_wstring(static_cast<int>(report.trigger.cpu_index))});
         std::wstring tid_sub;
         if (effective_redact) {
             tid_sub = L"TID [REDACTED]";

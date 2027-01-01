@@ -333,6 +333,9 @@ static void update_inspector(int selected_index) {
     } else if (r.trigger.source == TriggerSource::AUDIO_GLITCH) {
         const uint32_t gc = r.trigger.glitch_count > 0 ? r.trigger.glitch_count : 1;
         oss << L"  " << i18n::tr(i18n::StrId::InspectorLblAudioGlitch) << L" " << i18n::tr_fmt(i18n::StrId::GlitchCountFmt, {std::to_wstring(gc)}) << L"\r\n";
+    } else if (r.trigger.source == TriggerSource::SYSTEM_STALL) {
+        oss << L"  " << i18n::tr(i18n::StrId::InspectorLblStallDuration) << L" " << std::fixed << std::setprecision(2)
+            << r.trigger.duration_ms << L" ms\r\n";
     } else {
         const double eff_thresh =
             r.present_threshold_ms + std::max(0.5, r.present_threshold_ms * 0.05);
