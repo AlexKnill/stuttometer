@@ -160,24 +160,35 @@ The report states the limits of its evidence. "Long" and "quiet" mean silent for
 | `all_cores_silent` | Windows was also quiet in the baseline | This is less certain |
 | `interrupts_running` | Long event silence | For how long Windows recorded nothing, and that a firmware freeze cannot be ruled out. The busiest program is not named, because few samples are left |
 | `interrupts_running` | Heartbeat off | Only Stuttometer is known to have been held up, not other programs |
-| `interrupts_running` | Cores mostly idle (see below), no long event silence | Stuttometer could not run, but the CPU was mostly idle and Windows was still handling interrupts. Either Stuttometer itself was paused, or Windows woke programs late. The busiest program is not named, because none kept the CPU busy |
+| `interrupts_running` | Cores mostly idle (see below), no long event silence | Stuttometer could not run, but the CPU seems to have been mostly idle and Windows was still handling interrupts. Either Stuttometer itself was paused, or Windows woke programs late. The busiest program is not named, because none kept even one core busy for half of the stall |
 | `some_cores_silent`, `cores_active` | Every core quiet (see below), long event silence | Every core stopped responding for part of the stall, for how long Windows recorded nothing, and that a firmware freeze cannot be ruled out |
-| `some_cores_silent`, `cores_active` | Every core quiet and cores mostly idle (see below), no long event silence | Stuttometer could not run for part of the stall, but the CPU was mostly idle and Windows was still handling interrupts |
+| `some_cores_silent`, `cores_active` | Every core quiet and cores mostly idle (see below), no long event silence | Stuttometer could not run for part of the stall, but the CPU seems to have been mostly idle and Windows was still handling interrupts |
 | `some_cores_silent`, `cores_active` | Every core quiet and not known to be idle, no long event silence | Programs were held up on every core for part of the stall, but Windows was still handling interrupts |
 
 "Every core quiet" means a long time with no beat from any judged core, and a long gap between beats on every core, judged
 or not. Without it, these two verdicts keep their usual text. They need this because the stall can be longer than the
 freeze: it starts before the freeze, and the detector can wake late.
 
-"Cores mostly idle" means that the heartbeat was on, samples were working, and all cores together gave under half of 1
-sample per ms per core during the stall. A busy core gives about 1 per ms, and an idle one usually few. On the CI virtual
-machine, idle cores gave as many as busy ones. There, the report keeps its usual text.
+"Cores mostly idle" means that the heartbeat was on, samples were working, and all of these hold:
+
+- All cores together gave under half of 1 sample per ms per core. The longest event silence does not count as time here,
+  because no samples could arrive in it.
+- No single core gave half a sample per ms of the stall or more.
+- Neither did the busiest program, on all cores together. It is only known for `interrupts_running`.
+
+Otherwise the report keeps its usual text, which can name a program. Limits:
+
+- The rule assumes that a busy core gives 1 sample per ms, the default of Windows. Stuttometer neither sets nor reads that
+  interval. If another tool has set it to more than 2 ms, busy cores look idle.
+- Stuck cores give no samples either, so the text only says that the CPU "seems to have been" mostly idle.
+- On the CI virtual machine, idle cores gave as many samples as busy ones. There, the report keeps its usual text.
 
 ### Naming the busy program
 
 For `interrupts_running`, the report names up to two programs that had the most CPU samples during the stall, with their
 share of all samples. Programs under 10% are left out, and so are idle samples. The summary names the first one if it
-has at least 25%, unless Windows recorded nothing for more than half of the stall or the cores were mostly idle.
+has at least 25%, unless Windows recorded nothing for more than half of the stall or the cores were mostly
+idle.
 
 This shows what was running, not what is to blame. A driver that interrupts a program is counted under that program, so
 the driver findings in the same report matter too.

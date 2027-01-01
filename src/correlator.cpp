@@ -230,14 +230,22 @@ constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
     return stall.event_silence_ms * 2.0 > stall.gap_ms;
 }
 
-// Whether the cores are known to have been mostly idle: fewer than half of the 1 sample per ms that a busy core gives.
-// An idle core usually gives few samples. Where it gives as many as a busy one, as on some virtual machines, this is false.
-// After a long silence of the events, few samples prove nothing.
+// Whether the cores seem to have been mostly idle. No core and no program may have been busy for half of the stall, and
+// all cores together for half of the time in which Windows recorded events.
+// Assumes that a busy core gives 1 sample per ms, the default of Windows. Nothing here sets or reads that interval, and
+// with one over 2 ms, busy cores would look idle. Stuck cores give no samples either, so this is not certain.
+// Where idle cores give as many samples as busy ones, as on some virtual machines, this is false.
 [[nodiscard]] inline bool were_cores_mostly_idle(const SystemStallAnalysis& stall) noexcept {
     if (!stall.heartbeat_on || !stall.samples_working) return false;
+    const auto busy_for_half = [&](uint32_t samples) { return samples * 2.0 >= stall.gap_ms; };
+    if (!stall.busiest.empty() && busy_for_half(stall.busiest.front().samples)) return false;
     uint64_t samples = 0;
-    for (const CoreStallInfo& core : stall.cores) samples += core.samples;
-    return static_cast<double>(samples) * 2.0 < stall.gap_ms * static_cast<double>(stall.cores.size());
+    for (const CoreStallInfo& core : stall.cores) {
+        if (busy_for_half(core.samples)) return false;
+        samples += core.samples;
+    }
+    const double recorded_ms = stall.gap_ms - stall.event_silence_ms;
+    return static_cast<double>(samples) * 2.0 < recorded_ms * static_cast<double>(stall.cores.size());
 }
 
 // How long a driver call ran inside a stall, in ms. call_end_ms is relative to the end of the stall.
@@ -276,8 +284,9 @@ constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
         }
         case StallVerdict::INTERRUPTS_RUNNING: {
             if (!silent && were_cores_mostly_idle(*analysis)) {
-                // Names no program, since none kept the CPU busy.
-                return "Stuttometer could not run, but the CPU was mostly idle and Windows was still handling interrupts. "
+                // Names no program, since none kept even one core busy for half of the stall.
+                return "Stuttometer could not run, but the CPU seems to have been mostly idle and Windows was still "
+                       "handling interrupts. "
                        "Either Stuttometer itself was paused, or Windows woke programs late. "
                        "This does not look like a firmware freeze.";
             }
@@ -313,7 +322,7 @@ constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
                 }
                 return were_cores_mostly_idle(*analysis)
                     ? "Stuttometer could not run for at least part of the stall, "
-                      "but the CPU was mostly idle and Windows was still handling interrupts."
+                      "but the CPU seems to have been mostly idle and Windows was still handling interrupts."
                     : "Programs were held up on every core for at least part of the stall, "
                       "but Windows was still handling interrupts.";
             }

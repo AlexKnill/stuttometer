@@ -554,7 +554,7 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
         auto last_refresh_query_tp = std::chrono::steady_clock::now();
         std::optional<stuttometer::session_helpers::StallWatch> stall_watch;  // empty when detection is off
         if (config.enable_system_stall) {
-            stall_watch.emplace(session_mgr, qpc_freq, core_heartbeat);
+            stall_watch.emplace(session_mgr, qpc_freq, core_heartbeat, config.only_system_stalls);
             if (!stall_watch->started()) trigger_engine.set_only_system_stalls(false);  // or nothing would be reported
         }
 
