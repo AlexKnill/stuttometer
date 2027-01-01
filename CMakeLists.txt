@@ -96,6 +96,7 @@ add_library(stuttometer_core STATIC
   src/detection_presets.cpp
   src/display_strings.cpp
   src/system_stall.cpp
+  src/system_stall_monitor.cpp
 )
 
 target_include_directories(stuttometer_core
@@ -114,6 +115,7 @@ target_link_libraries(stuttometer_core
     user32
   PRIVATE
     tdh
+    powrprof
     CLI11::CLI11
 )
 

@@ -1,13 +1,19 @@
 #include "test_common.hpp"
+#include "stuttometer/internal/system_stall_monitor.hpp"
 #include "stuttometer/system_stall.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <iostream>
+#include <memory>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
+#include <windows.h>
 #include "stuttometer/correlator.hpp"
 #include "stuttometer/internal/display_strings.hpp"
+#include "stuttometer/privilege_utils.hpp"
 #include "stuttometer/session_benchmark.hpp"
 #include "stuttometer/trigger_engine.hpp"
 
@@ -47,6 +53,64 @@ static void test_system_stall_not_counted_as_stutter() {
     report.trigger.source = TriggerSource::DXGI_PRESENT_STUTTER;
     benchmark.ingest_report(report);
     STUTTO_ASSERT(benchmark.get_summary().stutters_detected == 1);
+}
+
+static void test_monitor_with_heartbeat() {
+    std::cout << "[TEST] Stall monitor with the heartbeat on...\n";
+    const uint64_t before = get_current_qpc();
+    SystemStallMonitor monitor(get_qpc_frequency(), true);
+    STUTTO_ASSERT(monitor.heartbeat_on());
+    STUTTO_ASSERT(monitor.start_qpc() == 0);
+    monitor.start();
+    const uint64_t start = monitor.start_qpc();
+    STUTTO_ASSERT(start >= before && start <= get_current_qpc());
+    Sleep(1500);
+
+    // Read while the threads run.
+    const std::vector<CoreBeats> cores = monitor.beats_since(0);
+    const uint64_t after = get_current_qpc();
+    STUTTO_ASSERT(cores.size() == GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+    for (const CoreBeats& core : cores) {
+        STUTTO_ASSERT(core.pinned);
+        STUTTO_ASSERT(core.beats.size() >= 32);
+        STUTTO_ASSERT(std::is_sorted(core.beats.begin(), core.beats.end()));
+        STUTTO_ASSERT(core.beats.front() >= start && core.beats.back() <= after);
+    }
+
+    // The beats stay readable after stop(), and the start time is respected.
+    monitor.stop();
+    const uint64_t from = cores[0].beats[16];
+    const std::vector<CoreBeats> later = monitor.beats_since(from);
+    STUTTO_ASSERT(later.size() == cores.size());
+    STUTTO_ASSERT(later[0].beats.front() == from);
+    for (const CoreBeats& core : later) {
+        STUTTO_ASSERT(!core.beats.empty() && core.beats.front() >= from);
+    }
+}
+
+static void test_monitor_without_heartbeat() {
+    std::cout << "[TEST] Stall monitor with the heartbeat off...\n";
+    SystemStallMonitor monitor(get_qpc_frequency(), false);
+    STUTTO_ASSERT(!monitor.heartbeat_on());
+    monitor.start();
+    STUTTO_ASSERT(monitor.start_qpc() != 0);
+    Sleep(100);
+    STUTTO_ASSERT(monitor.beats_since(0).empty());
+}
+
+static void test_monitor_stop_is_always_safe() {
+    std::cout << "[TEST] Stopping the stall monitor twice, or without a start...\n";
+    { SystemStallMonitor never_started(get_qpc_frequency(), true); }
+
+    SystemStallMonitor stopped_first(get_qpc_frequency(), true);
+    stopped_first.stop();
+    stopped_first.stop();
+    STUTTO_ASSERT(stopped_first.beats_since(0).empty());
+
+    SystemStallMonitor monitor(get_qpc_frequency(), true);
+    monitor.start();
+    monitor.stop();
+    monitor.stop();
 }
 #endif
 
@@ -332,6 +396,45 @@ bool close_to(double a, double b) {
 }
 
 }  // namespace
+
+static void test_beat_ring() {
+    std::cout << "[TEST] Beat ring...\n";
+    constexpr uint64_t kCapacity = stuttometer::BeatRing::CAPACITY;
+    const auto ring = std::make_unique<stuttometer::BeatRing>();
+    STUTTO_ASSERT(ring->since(0).empty());
+
+    for (uint64_t t = 1; t <= 10; ++t) ring->record(t * 10);
+    STUTTO_ASSERT(ring->since(0).size() == 10);
+    STUTTO_ASSERT((ring->since(80) == std::vector<uint64_t>{80, 90, 100}));
+    STUTTO_ASSERT((ring->since(81) == std::vector<uint64_t>{90, 100}));
+    STUTTO_ASSERT(ring->since(101).empty());
+
+    // After wrapping around, the newest beats are left, still in order.
+    for (uint64_t t = 11; t <= kCapacity * 2 + 100; ++t) ring->record(t * 10);
+    const std::vector<uint64_t> beats = ring->since(0);
+    STUTTO_ASSERT(beats.size() == kCapacity - 1);
+    STUTTO_ASSERT(beats.back() == (kCapacity * 2 + 100) * 10);
+    for (size_t i = 1; i < beats.size(); ++i) STUTTO_ASSERT(beats[i] == beats[i - 1] + 10);
+}
+
+static void test_beat_ring_read_while_written() {
+    std::cout << "[TEST] Beat ring read while it is written...\n";
+    const auto ring = std::make_unique<stuttometer::BeatRing>();
+    std::atomic<bool> stop{false};
+    std::thread writer([&] {
+        for (uint64_t t = 1; !stop.load(std::memory_order_relaxed); ++t) ring->record(t);
+    });
+    while (ring->since(0).empty()) std::this_thread::yield();
+    // Far faster than real beats, so the writer keeps overtaking the reader. No beat may be wrong or missing.
+    bool consecutive = true;
+    for (int round = 0; round < 200; ++round) {
+        const std::vector<uint64_t> beats = ring->since(0);
+        for (size_t i = 1; i < beats.size(); ++i) consecutive = consecutive && beats[i] == beats[i - 1] + 1;
+    }
+    stop.store(true, std::memory_order_relaxed);
+    writer.join();
+    STUTTO_ASSERT(consecutive);
+}
 
 static void test_verdict_everything_stops() {
     std::cout << "[TEST] Verdict when everything stops...\n";
@@ -736,6 +839,8 @@ int main() {
     test_stall_suspend_between_wakes();
     test_stall_queue();
     test_loss_history();
+    test_beat_ring();
+    test_beat_ring_read_while_written();
     test_verdict_everything_stops();
     test_verdict_something_keeps_running();
     test_verdict_without_samples();
@@ -753,6 +858,9 @@ int main() {
 #ifdef _WIN32
     test_system_stall_labels_and_severity();
     test_system_stall_not_counted_as_stutter();
+    test_monitor_with_heartbeat();
+    test_monitor_without_heartbeat();
+    test_monitor_stop_is_always_safe();
 #endif
     std::cout << "All system stall tests PASSED.\n";
     return 0;
