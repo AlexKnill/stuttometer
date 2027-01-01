@@ -502,4 +502,16 @@ void deserialize_gui_settings_from_json(
     }
 }
 
+std::wstring first_run_reports_dir(const std::wstring& desktop, const std::wstring& fallback) {
+    if (desktop.empty()) return fallback;
+    const wchar_t* separator = desktop.back() == L'\\' ? L"" : L"\\";
+    return desktop + separator + L"Stuttometer Reports";
+}
+
+void apply_first_run_defaults(GuiConfig& config, const std::wstring& reports_dir) {
+    if (reports_dir.empty()) return;
+    config.output_dir = reports_dir;
+    config.auto_save_mode = AutoSaveMode::SESSION_BUNDLE;
+}
+
 } // namespace stuttometer

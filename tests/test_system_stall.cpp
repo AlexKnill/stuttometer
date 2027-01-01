@@ -930,6 +930,48 @@ static void test_stall_switches_on_the_command_line() {
     STUTTO_ASSERT(is(parse_cli(on, {"--no-core-heartbeat"}), true, false));
 }
 
+static void test_first_run_reports_dir() {
+    std::cout << "[TEST] First run reports folder...\n";
+    const std::wstring fallback = L"C:\\Fallback\\Reports";
+    STUTTO_ASSERT(first_run_reports_dir(L"C:\\Home\\Desktop", fallback) == L"C:\\Home\\Desktop\\Stuttometer Reports");
+    STUTTO_ASSERT(first_run_reports_dir(L"D:\\", fallback) == L"D:\\Stuttometer Reports");
+    STUTTO_ASSERT(first_run_reports_dir(L"", fallback) == fallback);
+}
+
+static void test_first_run_defaults() {
+    std::cout << "[TEST] First run defaults...\n";
+    const auto serialize = [](const GuiConfig& config) {
+        return serialize_gui_settings_to_json(config, VK_F11, MOD_CONTROL, true, false, "", "");
+    };
+    const std::wstring dir = L"C:\\Home\\Desktop\\Stuttometer Reports";
+    GuiConfig config;
+    apply_first_run_defaults(config, dir);
+    STUTTO_ASSERT(config.output_dir == dir);
+    STUTTO_ASSERT(config.auto_save_mode == AutoSaveMode::SESSION_BUNDLE);
+
+    nlohmann::json changed = serialize(config);
+    nlohmann::json untouched = serialize(GuiConfig{});
+    for (const char* key : {"auto_save_dir", "auto_save_mode"}) {
+        changed.erase(key);
+        untouched.erase(key);
+    }
+    STUTTO_ASSERT(changed == untouched);
+
+    // They survive the app's save and load.
+    GuiConfig loaded;
+    uint32_t vk = 0;
+    uint32_t mods = 0;
+    bool sound = false;
+    std::string target;
+    deserialize_gui_settings_from_json(serialize(config), loaded, vk, mods, sound, target);
+    STUTTO_ASSERT(loaded.output_dir == dir);
+    STUTTO_ASSERT(loaded.auto_save_mode == AutoSaveMode::SESSION_BUNDLE);
+
+    GuiConfig no_folder;
+    apply_first_run_defaults(no_folder, L"");
+    STUTTO_ASSERT(serialize(no_folder) == serialize(GuiConfig{}));
+}
+
 #endif
 
 static void test_unpack_sampled_profile() {
@@ -1745,6 +1787,8 @@ int main() {
     test_stall_capture_notices_missing_events();
     test_stall_switches_in_gui_settings();
     test_stall_switches_on_the_command_line();
+    test_first_run_reports_dir();
+    test_first_run_defaults();
 #endif
     std::cout << "All system stall tests PASSED.\n";
     return 0;

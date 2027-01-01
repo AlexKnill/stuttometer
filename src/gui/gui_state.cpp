@@ -1,5 +1,6 @@
 #include "gui_state.hpp"
 #include "gui_i18n.hpp"
+#include "settings_dialog.hpp"
 #include "stuttometer/privilege_utils.hpp"
 #include "stuttometer/internal/gui_constants.hpp"
 
@@ -146,12 +147,33 @@ void init_settings_path() {
     }
 }
 
+// Empty when the Desktop cannot be found or does not exist.
+static std::wstring find_desktop_dir() {
+    struct CoTaskMemGuard {
+        PWSTR ptr{nullptr};
+        ~CoTaskMemGuard() { if (ptr) CoTaskMemFree(ptr); }
+    };
+    CoTaskMemGuard desktop;
+    std::error_code ec;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desktop.ptr)) ||
+        !desktop.ptr || !std::filesystem::is_directory(desktop.ptr, ec)) {
+        return {};
+    }
+    return desktop.ptr;
+}
+
 void load_user_settings() {
     init_settings_path();
     if (g_settings_file_path.empty()) return;
     try {
         std::error_code ec;
         const std::filesystem::path p(g_settings_file_path);
+        // Only a missing file is a first run; one that cannot be read keeps the usual defaults.
+        if (std::filesystem::status(p, ec).type() == std::filesystem::file_type::not_found) {
+            apply_first_run_defaults(g_settings_config,
+                                     first_run_reports_dir(find_desktop_dir(), resolve_default_reports_dir()));
+            return;
+        }
         if (!std::filesystem::is_regular_file(p, ec) || ec) {
             return;
         }

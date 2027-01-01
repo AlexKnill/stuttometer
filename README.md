@@ -159,6 +159,12 @@ Stuttometer includes a standalone native Win32 GUI built on Common Controls v6 w
 .\build\Release\stuttometer_gui.exe
 ```
 
+### Where Reports Are Saved
+
+On first launch (when there is no settings file yet), auto-save is on and reports go to a `Stuttometer Reports` folder on your Desktop, or to `%LOCALAPPDATA%\Stuttometer\Reports` if the Desktop cannot be found. The folder is created when you first start a capture. Each capture writes one session bundle (`stutto_session_*.jsonl`), and the newest 20 are kept.
+
+To change the folder or turn auto-save off, open **Settings**. Existing settings are never changed.
+
 ### Session Benchmark Mode
 
 Click **Session Summary** in the top header to inspect real-time, session-wide frame pacing metrics and cumulative root-cause attribution:

@@ -213,4 +213,10 @@ inline void deserialize_gui_settings_from_json(
 
 void apply_detection_preset(DetectionPreset p, TriggerConfig& trig, GuiConfig& gui) noexcept;
 
+// Where a first run saves reports: a folder on the Desktop, or fallback when desktop is empty.
+std::wstring first_run_reports_dir(const std::wstring& desktop, const std::wstring& fallback);
+
+// Turns auto-save on, as one bundle per capture. Does nothing when reports_dir is empty.
+void apply_first_run_defaults(GuiConfig& config, const std::wstring& reports_dir);
+
 } // namespace stuttometer

@@ -103,7 +103,7 @@ static void destroy_settings_dialog_fonts(SettingsDialogFonts& f) noexcept {
     if (f.ui_sm_bold) { DeleteObject(f.ui_sm_bold); f.ui_sm_bold = nullptr; }
 }
 
-static std::wstring resolve_default_reports_dir() {
+std::wstring resolve_default_reports_dir() {
     struct CoTaskMemGuard {
         PWSTR ptr{nullptr};
         ~CoTaskMemGuard() { if (ptr) CoTaskMemFree(ptr); }
