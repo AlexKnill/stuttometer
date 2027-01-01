@@ -286,7 +286,7 @@ constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
                       "This points to software or a driver, not a firmware freeze.";
             } else {
                 s = silent
-                    ? "Stuttometer was held up, and " + recorded_nothing + "."
+                    ? "Stuttometer was held up, and " + recorded_nothing + ", so a firmware freeze cannot be ruled out."
                     : "Stuttometer was held up, but Windows was still handling interrupts.";
                 s += " The core heartbeat was off, so it is not known whether other programs were held up.";
             }
@@ -299,14 +299,19 @@ constexpr std::array<HypothesisTagEntry, 16> kHypothesisTagTable = {{
             return s;
         }
         case StallVerdict::SOME_CORES_SILENT:
-            // In a full stop, a beat just before or after it can leave a core silent for too short a time.
-            if (silent && all_beats_mostly_silent(*analysis)) {
-                return "Every CPU core stopped responding for at least part of the stall. " + recorded_nothing
-                    + ", so a firmware freeze cannot be ruled out.";
-            }
-            return "Some CPU cores stopped responding while others kept running.";
         case StallVerdict::CORES_ACTIVE:
-            return "Stuttometer was held up, but every CPU core kept running.";
+            // A stall starts before the freeze and ends when the detector wakes, which can be late. So some or all cores
+            // can count as not stopped although they were silent for the whole freeze.
+            if (all_beats_mostly_silent(*analysis)) {
+                return silent
+                    ? "Every CPU core stopped responding for at least part of the stall. " + recorded_nothing
+                        + ", so a firmware freeze cannot be ruled out."
+                    : "Programs were held up on every core for at least part of the stall, "
+                      "but Windows was still handling interrupts.";
+            }
+            return verdict == StallVerdict::SOME_CORES_SILENT
+                ? "Some CPU cores stopped responding while others kept running."
+                : "Stuttometer was held up, but every CPU core kept running.";
         case StallVerdict::INCONCLUSIVE:
             break;
     }
