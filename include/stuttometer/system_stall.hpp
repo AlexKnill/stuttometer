@@ -72,7 +72,7 @@ struct LossCounts {
     uint32_t buffers{0};
 };
 
-// The last 16 loss count samples, to tell how much was lost after a given time. Session loop only.
+// The last 128 loss count samples (about 4 minutes), to tell how much was lost after a given time. Session loop only.
 class LossHistory {
 public:
     void record(uint64_t qpc, LossCounts c) noexcept;
@@ -90,7 +90,7 @@ private:
         uint64_t qpc{0};
         LossCounts counts{};
     };
-    static constexpr size_t CAPACITY = 16;
+    static constexpr size_t CAPACITY = 128;
 
     std::array<Sample, CAPACITY> samples_{};
     size_t next_{0};

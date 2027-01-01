@@ -37,15 +37,14 @@ bool is_driver_call(const EtwEventRecord& r) noexcept {
     return is_category(r, EventCategory::DPC) || is_category(r, EventCategory::ISR);
 }
 
-// True when one DPC or ISR ran during `silence`, all but `slack` of it. A record is written when its call ends.
-bool driver_call_covers(const std::vector<EtwEventRecord>& events, Span silence, uint64_t slack,
-                        uint64_t qpc_freq) noexcept {
+// True when one DPC or ISR ran for at least half of `silence`. A record is written when its call ends.
+bool driver_call_covers(const std::vector<EtwEventRecord>& events, Span silence, uint64_t qpc_freq) noexcept {
     return std::any_of(events.begin(), events.end(), [&](const EtwEventRecord& r) {
         if (!is_driver_call(r)) return false;
         const uint64_t ticks = (static_cast<uint64_t>(r.duration_us) * qpc_freq + 999'999) / 1'000'000;
         const uint64_t from = std::max(saturating_sub(r.qpc_timestamp, ticks), silence.from);
         const uint64_t overlap = saturating_sub(std::min(r.qpc_timestamp, silence.to), from);
-        return overlap + slack >= silence.length();
+        return overlap * 2 >= silence.length();
     });
 }
 
@@ -309,15 +308,17 @@ SystemStallAnalysis analyze_system_stall(const StallInput& in, const std::vector
 
     // Was anything still running?
     if (!is_stopped(event_silence)) return conclude(StallVerdict::INTERRUPTS_RUNNING);
+    Span silence = event_silence;
     if (in.heartbeat_on) {
         // Each core was silent long enough, but they must also have been silent at the same time.
         std::sort(activity.begin(), activity.end());
-        if (!is_stopped(longest_silence(activity, start, end))) return conclude(StallVerdict::SOME_CORES_SILENT);
+        silence = longest_silence(activity, start, end);
+        if (!is_stopped(silence)) return conclude(StallVerdict::SOME_CORES_SILENT);
     }
     if (result.samples_working) return conclude(StallVerdict::ALL_CORES_SILENT);
 
     // Without samples, silence is weaker evidence.
-    if (driver_call_covers(events, event_silence, slack, in.qpc_freq)) return inconclusive(StallReason::LONG_DRIVER_CALL);
+    if (driver_call_covers(events, silence, in.qpc_freq)) return inconclusive(StallReason::LONG_DRIVER_CALL);
     if (baseline_silence * 2 > gap) return inconclusive(StallReason::QUIET_BASELINE);
     return conclude(StallVerdict::ALL_CORES_SILENT);
 }

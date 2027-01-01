@@ -802,19 +802,19 @@ static void test_stall_analyzed_late() {
         session_helpers::StallWatch watch(mgr, get_qpc_frequency(), true);
         watch.stop();
         // A 2 s stall in a capture that samples its losses every 2 s. One sample falls on the window start.
-        const uint64_t from = get_current_qpc() + ticks(100'000.0);
+        const uint64_t from = get_current_qpc() + ticks(500'000.0);
         const uint64_t end = from + ticks(3000.0);
-        for (uint64_t qpc = from - ticks(40'000.0); qpc <= end + ticks(late_ms); qpc += ticks(2000.0)) {
+        for (uint64_t qpc = from - ticks(300'000.0); qpc <= end + ticks(late_ms); qpc += ticks(2000.0)) {
             watch.record_loss_for_test(qpc, {qpc >= end ? lost_in_stall : 0, 0});
         }
         ProviderContext ctx;
         ctx.etw_events_lost = lost_in_stall;
         return watch.analyze(stall_trigger(end, 2000.0), from, {true, false}, {}, ctx).reason;
     };
-    STUTTO_ASSERT(reason(28'000.0, 0) != StallReason::EVENTS_LOST);
-    STUTTO_ASSERT(reason(28'000.0, 500) == StallReason::EVENTS_LOST);
-    STUTTO_ASSERT(reason(40'000.0, 0) == StallReason::EVENTS_LOST);
-    STUTTO_ASSERT(reason(40'000.0, 500) == StallReason::EVENTS_LOST);
+    STUTTO_ASSERT(reason(252'000.0, 0) != StallReason::EVENTS_LOST);
+    STUTTO_ASSERT(reason(252'000.0, 500) == StallReason::EVENTS_LOST);
+    STUTTO_ASSERT(reason(264'000.0, 0) == StallReason::EVENTS_LOST);
+    STUTTO_ASSERT(reason(264'000.0, 500) == StallReason::EVENTS_LOST);
 }
 
 static void test_stall_capture_notices_missing_events() {
@@ -1228,21 +1228,21 @@ static void test_loss_history() {
 
     // Until a sample is discarded, the history goes back to the start of the capture.
     stuttometer::LossHistory full;
-    for (uint32_t i = 1; i <= 15; ++i) {
+    for (uint32_t i = 1; i <= 127; ++i) {
         full.record(i * kFreq, {i, 0});
     }
     STUTTO_ASSERT(full.covers(0));
 
     // With no sample old enough, the oldest one kept is used.
-    for (uint32_t i = 16; i <= 20; ++i) {
+    for (uint32_t i = 128; i <= 132; ++i) {
         full.record(i * kFreq, {i, 0});
     }
-    // Samples 5 to 20 remain.
-    STUTTO_ASSERT(full.covers(5 * kFreq) && full.covers(20 * kFreq));
+    // Samples 5 to 132 remain.
+    STUTTO_ASSERT(full.covers(5 * kFreq) && full.covers(132 * kFreq));
     STUTTO_ASSERT(!full.covers(5 * kFreq - 1));
-    STUTTO_ASSERT(full.lost_since(1 * kFreq, {30, 0}).events == 25);
-    STUTTO_ASSERT(full.lost_since(5 * kFreq, {30, 0}).events == 25);
-    STUTTO_ASSERT(full.lost_since(19 * kFreq, {30, 0}).events == 11);
+    STUTTO_ASSERT(full.lost_since(1 * kFreq, {140, 0}).events == 135);
+    STUTTO_ASSERT(full.lost_since(5 * kFreq, {140, 0}).events == 135);
+    STUTTO_ASSERT(full.lost_since(131 * kFreq, {140, 0}).events == 9);
 }
 
 static void test_enough_cores() {
@@ -1504,20 +1504,45 @@ static void test_verdict_without_samples() {
     s.events.push_back(record(EventCategory::DPC, kEnd, 0, 187'000));
     STUTTO_ASSERT(inconclusive(s, StallReason::LONG_DRIVER_CALL));
 
-    // A 100 ms call explains too little of the silence.
     s.events.back() = record(EventCategory::DPC, kEnd + kMs, 0, 100'000);
-    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
-
-    // The overlap must be the silence minus 20 ms: here the call starts 20 ms into the stall.
-    s.events.back() = record(EventCategory::DPC, kEnd + kMs, 0, 169'000);
     STUTTO_ASSERT(inconclusive(s, StallReason::LONG_DRIVER_CALL));
-    s.events.back().duration_us = 168'999;
+
+    // The call must cover half the silence: here 94 ms, not counting the 1 ms after the stall.
+    s.events.back().duration_us = 95'000;
+    STUTTO_ASSERT(inconclusive(s, StallReason::LONG_DRIVER_CALL));
+    s.events.back().duration_us = 94'999;
     STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
 
     s = everything_stops();
     remove_samples(s);
     stop_events(s, kStart - 500 * kMs, kStart - 400 * kMs);
     STUTTO_ASSERT(inconclusive(s, StallReason::QUIET_BASELINE));
+}
+
+static void test_verdict_driver_call_and_late_beat() {
+    std::cout << "[TEST] With the heartbeat on, a driver call is compared with the silence of beats and events...\n";
+    const auto scene = [](uint64_t beat_ms, uint32_t call_us) {
+        Scene s = everything_stops();
+        remove_samples(s);
+        s.cores[0].beats.push_back(kStart + beat_ms * kMs);
+        std::sort(s.cores[0].beats.begin(), s.cores[0].beats.end());
+        s.events.push_back(record(EventCategory::DPC, kEnd, 0, call_us));
+        return s;
+    };
+    STUTTO_ASSERT(inconclusive(scene(15, 155'000), StallReason::LONG_DRIVER_CALL));
+
+    // The beat leaves a silence of 168 ms, so 84 ms is half. It would not be half of the 188 ms without events.
+    STUTTO_ASSERT(close_to(analyze(scene(20, 84'000)).event_silence_ms, 188.0));
+    STUTTO_ASSERT(inconclusive(scene(20, 84'000), StallReason::LONG_DRIVER_CALL));
+    STUTTO_ASSERT(is(scene(20, 83'999), StallVerdict::ALL_CORES_SILENT));
+
+    // With the heartbeat off, only the events count.
+    Scene s = scene(20, 94'000);
+    s.in.heartbeat_on = false;
+    s.cores.clear();
+    STUTTO_ASSERT(inconclusive(s, StallReason::LONG_DRIVER_CALL));
+    s.events.back().duration_us = 93'999;
+    STUTTO_ASSERT(is(s, StallVerdict::ALL_CORES_SILENT));
 }
 
 static void test_verdict_quiet_baseline_limit() {
@@ -1810,6 +1835,7 @@ int main() {
     test_verdict_everything_stops();
     test_verdict_something_keeps_running();
     test_verdict_without_samples();
+    test_verdict_driver_call_and_late_beat();
     test_verdict_quiet_baseline_limit();
     test_verdict_missing_evidence();
     test_verdict_judged_cores();
