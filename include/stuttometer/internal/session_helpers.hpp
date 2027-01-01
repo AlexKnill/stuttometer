@@ -144,12 +144,15 @@ inline bool capture_trigger_snapshot(
     return kernel_events_complete;
 }
 
-// Hands the oldest queued stall to the engine. It stays queued while the engine is busy.
-inline void offer_next_stall(SystemStallQueue& queue, TriggerEngine& engine) noexcept {
+// Hands the oldest queued stall to the engine and returns whether it was taken. It stays queued while the engine
+// is busy.
+inline bool offer_next_stall(SystemStallQueue& queue, TriggerEngine& engine) noexcept {
     const auto stall = queue.peek();
-    if (!stall) return;
+    if (!stall) return false;
     const bool empty = stall->end_qpc <= stall->start_qpc;  // never taken, so it would block the queue
-    if (empty || engine.on_system_stall(*stall)) queue.pop();
+    const bool taken = !empty && engine.on_system_stall(*stall);
+    if (empty || taken) queue.pop();
+    return taken;
 }
 
 // Rebuilds the stall from its trigger and decides what stopped. The monitor must have been created after the
@@ -206,14 +209,19 @@ public:
         }
     }
 
-    void offer_next(TriggerEngine& engine) noexcept { offer_next_stall(monitor_.queue(), engine); }
+    void offer_next(TriggerEngine& engine) noexcept {
+        if (offer_next_stall(monitor_.queue(), engine)) ++taken_unreported_;
+    }
 
-    // Explains a stall report. ctx must hold fresh loss totals. Its loss since the previous report, which may be
-    // hours old, is replaced with the loss since from_qpc.
+    // Explains a stall report. events is a snapshot taken from recorder before this call. ctx must hold fresh loss
+    // totals. Its loss since the previous report, which may be hours old, is replaced with the loss since from_qpc.
     SystemStallAnalysis analyze(const TriggerInfo& trigger, uint64_t from_qpc, bool events_complete,
                                 uint64_t ring_drops, const std::vector<EtwEventRecord>& events,
-                                ProviderContext& ctx) const
+                                const FlightRecorder& recorder, ProviderContext& ctx)
     {
+        if (taken_unreported_ > 0) --taken_unreported_;
+        // Without this, overwritten events would look like a freeze.
+        if (recorder.kernel_overwritten_since(from_qpc)) ++ring_drops;
         const LossCounts lost = losses_.lost_since(from_qpc, {ctx.etw_events_lost, ctx.etw_buffers_lost});
         ctx.etw_events_lost_delta = lost.events;
         ctx.etw_buffers_lost_delta = lost.buffers;
@@ -225,9 +233,11 @@ public:
         monitor_.stop();
         const uint64_t overflow = monitor_.queue().overflow_count();
         const uint64_t too_long = monitor_.too_long_count();
-        if (overflow > 0 || too_long > 0) {
+        const uint64_t waiting = monitor_.queue().waiting_count() + taken_unreported_;
+        if (overflow > 0 || too_long > 0 || waiting > 0) {
             std::osyncstream(std::cerr) << "[STALL] Warning: Not reported in this session: " << overflow
-                                        << " stall(s) because too many came at once, " << too_long
+                                        << " stall(s) because too many came at once, " << waiting
+                                        << " stall(s) still waiting when the session ended, " << too_long
                                         << " gap(s) longer than 5 seconds.\n";
         }
     }
@@ -253,6 +263,7 @@ private:
     SystemStallMonitor monitor_;
     std::chrono::steady_clock::time_point last_update_{std::chrono::steady_clock::now()};
     bool heartbeat_checked_{false};
+    uint64_t taken_unreported_{0};  // taken by the engine, but not analyzed yet
 };
 
 inline bool save_per_trigger_reports(

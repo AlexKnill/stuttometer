@@ -53,6 +53,7 @@ public:
     std::optional<SystemStall> peek() const noexcept;
     void pop() noexcept;
     uint64_t overflow_count() const noexcept;
+    uint64_t waiting_count() const noexcept;  // reader only
 
 private:
     static constexpr uint64_t CAPACITY = 16;

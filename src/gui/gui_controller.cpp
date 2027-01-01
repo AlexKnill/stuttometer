@@ -942,7 +942,7 @@ void GuiController::session_worker_loop(GuiConfig config) {
 
                 std::optional<SystemStallAnalysis> stall_analysis;
                 if (is_stall) {
-                    stall_analysis = stall_watch.analyze(trigger_info, from_qpc, events_complete, drops, snapshot_buffer, p_ctx);
+                    stall_analysis = stall_watch.analyze(trigger_info, from_qpc, events_complete, drops, snapshot_buffer, flight_recorder, p_ctx);
                 }
 
                 uint64_t unpaired_evicts = session_mgr->unpaired_evictions();

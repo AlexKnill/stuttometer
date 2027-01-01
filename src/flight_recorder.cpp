@@ -310,6 +310,25 @@ void FlightRecorder::snapshot(
     });
 }
 
+bool FlightRecorder::kernel_overwritten_since(uint64_t from_qpc) const noexcept {
+    const RingBuffer& ring = kernel_ring_;
+    const uint64_t head = ring.head.load(std::memory_order_acquire);
+    if (head <= ring.capacity) return false;
+
+    // Reads the oldest event. If a writer replaces it meanwhile, the next one is the oldest.
+    constexpr uint64_t MAX_ATTEMPTS = 64;
+    const uint64_t oldest = head - ring.capacity;
+    for (uint64_t seq = oldest; seq < std::min(head, oldest + MAX_ATTEMPTS); ++seq) {
+        const Slot& slot = ring.slots[static_cast<size_t>(seq & ring.mask)];
+        const uint64_t expected_seq = (seq * 2) + 2;
+        if (slot.sequence.load(std::memory_order_acquire) != expected_seq) continue;
+        const uint64_t ts = slot.payload[0].load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (slot.sequence.load(std::memory_order_relaxed) == expected_seq) return ts > from_qpc;
+    }
+    return true;  // overwritten faster than it can be read
+}
+
 std::vector<EtwEventRecord> FlightRecorder::snapshot(
     uint64_t from_qpc, 
     uint64_t to_qpc, 

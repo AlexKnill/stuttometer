@@ -65,6 +65,10 @@ public:
         uint64_t* out_dropped_count = nullptr
     ) const;
 
+    // Whether the kernel ring has overwritten events from from_qpc onwards. snapshot() does not count those as
+    // dropped. Call it after snapshot(): a false then also covers that snapshot, because the ring only loses more.
+    bool kernel_overwritten_since(uint64_t from_qpc) const noexcept;
+
     // Diagnostics & Statistics
     uint64_t current_head() const noexcept {
         return kernel_ring_.head.load(std::memory_order_relaxed) +

@@ -136,6 +136,10 @@ uint64_t SystemStallQueue::overflow_count() const noexcept {
     return overflow_count_.load(std::memory_order_relaxed);
 }
 
+uint64_t SystemStallQueue::waiting_count() const noexcept {
+    return tail_.load(std::memory_order_acquire) - head_.load(std::memory_order_relaxed);
+}
+
 void LossHistory::record(uint64_t qpc, LossCounts c) noexcept {
     samples_[next_] = {qpc, c};
     next_ = (next_ + 1) % CAPACITY;

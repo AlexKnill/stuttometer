@@ -587,7 +587,7 @@ static void test_offer_next_stall() {
     std::cout << "[TEST] Queued stalls are offered one at a time...\n";
     TriggerEngine engine(TriggerConfig{}, get_qpc_frequency());
     SystemStallQueue queue;
-    session_helpers::offer_next_stall(queue, engine);  // empty: nothing to take
+    STUTTO_ASSERT(!session_helpers::offer_next_stall(queue, engine));  // empty: nothing to take
     STUTTO_ASSERT(engine.current_state() == TriggerState::ARMED);
 
     const SystemStall first = stall_ending_now(188.0);
@@ -595,9 +595,9 @@ static void test_offer_next_stall() {
     STUTTO_ASSERT(queue.push(first) && queue.push(second));
 
     // One call takes only the first, and the second waits while the engine is busy.
-    session_helpers::offer_next_stall(queue, engine);
+    STUTTO_ASSERT(session_helpers::offer_next_stall(queue, engine));
     STUTTO_ASSERT(queue.peek()->end_qpc == second.end_qpc);
-    session_helpers::offer_next_stall(queue, engine);
+    STUTTO_ASSERT(!session_helpers::offer_next_stall(queue, engine));
     STUTTO_ASSERT(queue.peek()->end_qpc == second.end_qpc);
     STUTTO_ASSERT(poll_report(engine).trigger.trigger_timestamp_qpc == first.end_qpc);
 
@@ -609,8 +609,8 @@ static void test_offer_next_stall() {
     // The engine never takes an empty stall, so it must not block the one behind it.
     engine.on_report_completed(get_current_qpc(), /*skip_cooldown=*/true);
     STUTTO_ASSERT(queue.push({first.end_qpc, first.end_qpc}) && queue.push(first));
-    session_helpers::offer_next_stall(queue, engine);
-    session_helpers::offer_next_stall(queue, engine);
+    STUTTO_ASSERT(!session_helpers::offer_next_stall(queue, engine));
+    STUTTO_ASSERT(session_helpers::offer_next_stall(queue, engine));
     STUTTO_ASSERT(!queue.peek());
     STUTTO_ASSERT(engine.current_state() == TriggerState::COLLECTING_POST);
 }
@@ -761,9 +761,10 @@ static void test_stall_watch_loss_figures() {
     EtwSessionManager mgr;
     session_helpers::StallWatch watch(mgr, get_qpc_frequency(), true);
     watch.stop();
+    const FlightRecorder recorder(1024);
     const uint64_t end = get_current_qpc();
     const auto analyze = [&](ProviderContext& ctx) {
-        return watch.analyze(stall_trigger(end, 188.0), end - ticks(1188.0), true, 0, {}, ctx);
+        return watch.analyze(stall_trigger(end, 188.0), end - ticks(1188.0), true, 0, {}, recorder, ctx);
     };
 
     // Lost since the watch began: part of the stall, whatever the previous report said.
@@ -779,6 +780,34 @@ static void test_stall_watch_loss_figures() {
     ctx.etw_buffers_lost_delta = 7;
     STUTTO_ASSERT(analyze(ctx).reason != StallReason::EVENTS_LOST);
     STUTTO_ASSERT(ctx.etw_events_lost_delta == 0 && ctx.etw_buffers_lost_delta == 0);
+}
+
+static void test_overwritten_events_count_as_lost() {
+    std::cout << "[TEST] Overwritten kernel events make a stall inconclusive...\n";
+    EtwSessionManager mgr;
+    session_helpers::StallWatch watch(mgr, get_qpc_frequency(), true);
+    watch.stop();
+    const uint64_t end = get_current_qpc();
+    const uint64_t from = end - ticks(3500.0);  // a stall of 2.5 s and the second before it
+
+    // Fills a ring of 1,024 slots with `count` events, the first at `oldest_kept` or, if it wraps, just before.
+    const auto reason = [&](uint64_t oldest_kept, size_t count) {
+        FlightRecorder recorder(1024);
+        for (size_t i = 0; i < count; ++i) {
+            EtwEventRecord rec{};
+            rec.qpc_timestamp = oldest_kept + 1024 + i - std::max<size_t>(count, 1024);
+            recorder.push(rec);
+        }
+        uint64_t drops = 0;
+        const auto events = recorder.snapshot(from, end + ticks(1000.0), &drops);
+        STUTTO_ASSERT(drops == 0);  // the snapshot alone does not notice
+        ProviderContext ctx;
+        return watch.analyze(stall_trigger(end, 2500.0), from, true, drops, events, recorder, ctx).reason;
+    };
+    STUTTO_ASSERT(reason(end + ticks(1.0), 3000) == StallReason::EVENTS_LOST);
+    STUTTO_ASSERT(reason(from + 1, 3000) == StallReason::EVENTS_LOST);
+    STUTTO_ASSERT(reason(from, 3000) != StallReason::EVENTS_LOST);
+    STUTTO_ASSERT(reason(from + ticks(500.0), 1024) != StallReason::EVENTS_LOST);  // full, never wrapped
 }
 #endif
 
@@ -918,13 +947,16 @@ static void test_stall_queue() {
     STUTTO_ASSERT(!queue.peek());
     queue.pop();  // popping an empty queue does nothing
     STUTTO_ASSERT(!queue.peek());
+    STUTTO_ASSERT(queue.waiting_count() == 0);
 
     for (uint64_t i = 0; i < 16; ++i) {
         STUTTO_ASSERT(queue.push({i, i + 100}));
     }
+    STUTTO_ASSERT(queue.waiting_count() == 16);
     STUTTO_ASSERT(queue.overflow_count() == 0);
     STUTTO_ASSERT(!queue.push({99, 199}));
     STUTTO_ASSERT(queue.overflow_count() == 1);
+    STUTTO_ASSERT(queue.waiting_count() == 16);
 
     for (uint64_t i = 0; i < 16; ++i) {
         const auto first = queue.peek();
@@ -933,6 +965,7 @@ static void test_stall_queue() {
         STUTTO_ASSERT(first->start_qpc == i && first->end_qpc == i + 100);
         STUTTO_ASSERT(again->start_qpc == i);
         queue.pop();
+        STUTTO_ASSERT(queue.waiting_count() == 15 - i);
     }
     STUTTO_ASSERT(!queue.peek());
 
@@ -1569,6 +1602,7 @@ int main() {
     test_samples_follow_the_heartbeat();
     test_snapshot_waits_for_kernel_events();
     test_stall_watch_loss_figures();
+    test_overwritten_events_count_as_lost();
 #endif
     std::cout << "All system stall tests PASSED.\n";
     return 0;

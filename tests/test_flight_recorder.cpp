@@ -1306,6 +1306,74 @@ static void test_set_associative_cache_upsert_peek_erase_if_for_each() {
     std::cout << "  -> SetAssociativeCache upsert/peek/erase_if/for_each PASSED.\n";
 }
 
+static void test_flight_recorder_kernel_overwritten() {
+    std::cout << "[TEST] Overwritten kernel events are noticed...\n";
+    using stuttometer::RingLane;
+    stuttometer::FlightRecorder recorder(1024, 10'000'000);
+    const auto push = [&](uint64_t qpc, RingLane lane) {
+        stuttometer::EtwEventRecord rec{};
+        rec.qpc_timestamp = qpc;
+        recorder.push(rec, lane);
+    };
+    STUTTO_ASSERT(!recorder.kernel_overwritten_since(0));
+
+    // A full ring that never wrapped still has everything, even for a window that began before it.
+    for (uint64_t qpc = 1000; qpc < 2024; ++qpc) push(qpc, RingLane::KERNEL);
+    STUTTO_ASSERT(!recorder.kernel_overwritten_since(500));
+
+    // A wrapped user ring says nothing about kernel events.
+    for (uint64_t qpc = 5000; qpc < 8000; ++qpc) push(qpc, RingLane::USER);
+    STUTTO_ASSERT(!recorder.kernel_overwritten_since(500));
+
+    // One more event overwrites the oldest, so the ring now begins at 1001.
+    push(2024, RingLane::KERNEL);
+    STUTTO_ASSERT(recorder.kernel_overwritten_since(1000));
+    STUTTO_ASSERT(!recorder.kernel_overwritten_since(1001));
+
+    // The snapshot's own drop figure stays as it was.
+    uint64_t drops = 0;
+    STUTTO_ASSERT(recorder.snapshot(1000, 2024, &drops).size() == 1024 && drops == 0);
+}
+
+static void test_flight_recorder_kernel_overwritten_while_filling() {
+    std::cout << "[TEST] A snapshot called complete is complete while the ring fills...\n";
+    stuttometer::FlightRecorder recorder(1024, 10'000'000);
+    std::atomic<uint64_t> written{0};
+    std::atomic<bool> stop{false};
+    std::thread writer([&] {
+        for (uint64_t qpc = 1; !stop.load(std::memory_order_relaxed); ++qpc) {
+            stuttometer::EtwEventRecord rec{};
+            rec.qpc_timestamp = qpc;
+            recorder.push(rec);
+            written.store(qpc, std::memory_order_release);
+            if (qpc % 64 == 0) std::this_thread::yield();
+        }
+    });
+
+    std::vector<stuttometer::EtwEventRecord> events;
+    size_t complete = 0;
+    size_t overwritten = 0;
+    size_t wrong = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (uint64_t i = 0; (complete < 200 || overwritten < 200) && std::chrono::steady_clock::now() < deadline; ++i) {
+        const uint64_t to = written.load(std::memory_order_acquire);
+        if (to < 4096) continue;
+        // From windows well inside the ring to windows it is about to lose.
+        const uint64_t from = to - 1030 + (i % 16) * 64;
+        recorder.snapshot(from, to, events);
+        if (recorder.kernel_overwritten_since(from)) {
+            ++overwritten;
+        } else {
+            ++complete;
+            if (events.size() != to - from + 1) ++wrong;
+        }
+    }
+    stop.store(true, std::memory_order_relaxed);
+    writer.join();
+    STUTTO_ASSERT(wrong == 0);
+    STUTTO_ASSERT(complete > 0 && overwritten > 0);
+}
+
 int main() {
     std::cout << "=== Stuttometer Flight Recorder & Concurrency Tests ===\n";
     try {
@@ -1333,6 +1401,8 @@ int main() {
         test_fixed_table_tombstone_reclamation_and_bounded_lookup();
         test_fixed_table_active_pin_and_zero_empty_recovery();
         test_flight_recorder_concurrent_lapping_checksum();
+        test_flight_recorder_kernel_overwritten();
+        test_flight_recorder_kernel_overwritten_while_filling();
         test_wait_free_seqlock_table_checksum_stress();
         test_fixed_table_pinned_active_find_and_erase_tombstone_saturation();
         test_set_associative_cache_upsert_peek_erase_if_for_each();
