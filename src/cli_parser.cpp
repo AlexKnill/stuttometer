@@ -111,6 +111,7 @@ CliParseResult parse_cli_args(int argc, const char* const* argv, CliConfig& out_
     bool enable_transition_salience = false;
     bool enable_system_stall = true;
     bool enable_core_heartbeat = true;
+    bool only_system_stalls = false;
     uint32_t judder_min_alternations = 5;
     std::string dump_events_path;
     size_t dump_max_mb = 100;
@@ -178,6 +179,9 @@ CliParseResult parse_cli_args(int argc, const char* const* argv, CliConfig& out_
        ->group("Detection");
     app.add_flag("--core-heartbeat,!--no-core-heartbeat", enable_core_heartbeat,
         "Enable/disable the core heartbeat and CPU samples that explain system stalls (default: enabled)")
+       ->group("Detection");
+    app.add_flag("--only-system-stalls,!--no-only-system-stalls", only_system_stalls,
+        "Only report whole-PC freezes; no effect without system stall detection (default: disabled)")
        ->group("Detection");
     app.add_flag("--audio-trigger,!--no-audio", enable_audio, "Enable/disable audio glitch trigger (default: enabled)")
        ->group("Detection");
@@ -421,6 +425,7 @@ CliParseResult parse_cli_args(int argc, const char* const* argv, CliConfig& out_
             !check_bool_field("enable_transition_salience", "--transition-salience") ||
             !check_bool_field("enable_system_stall", "--system-stall") ||
             !check_bool_field("enable_core_heartbeat", "--core-heartbeat") ||
+            !check_bool_field("only_system_stalls", "--only-system-stalls") ||
             !check_bool_field("enable_audio_glitch", "--audio-trigger") ||
             !check_bool_field("enable_pii_redaction", "--redact") ||
             !check_bool_field("present_threshold_manual", nullptr) ||
@@ -552,6 +557,9 @@ CliParseResult parse_cli_args(int argc, const char* const* argv, CliConfig& out_
         }
         if (j.contains("enable_core_heartbeat") && j["enable_core_heartbeat"].is_boolean()) {
             apply_if_unset("--core-heartbeat", enable_core_heartbeat, j["enable_core_heartbeat"].get<bool>());
+        }
+        if (j.contains("only_system_stalls") && j["only_system_stalls"].is_boolean()) {
+            apply_if_unset("--only-system-stalls", only_system_stalls, j["only_system_stalls"].get<bool>());
         }
         if (j.contains("enable_audio_glitch") && j["enable_audio_glitch"].is_boolean()) {
             apply_if_unset("--audio-trigger", enable_audio, j["enable_audio_glitch"].get<bool>());
@@ -984,6 +992,7 @@ CliParseResult parse_cli_args(int argc, const char* const* argv, CliConfig& out_
     out_config.enable_transition_salience = enable_transition_salience;
     out_config.enable_system_stall = enable_system_stall;
     out_config.enable_core_heartbeat = enable_core_heartbeat;
+    out_config.only_system_stalls = only_system_stalls;
     out_config.dump_events_path = dump_events_path;
     out_config.dump_max_mb = dump_max_mb;
     out_config.dump_max_files = dump_max_files;
@@ -1019,6 +1028,7 @@ CliParseResult parse_cli_args(int argc, const char* const* argv, CliConfig& out_
         eff["enable_transition_salience"] = out_config.enable_transition_salience;
         eff["enable_system_stall"] = out_config.enable_system_stall;
         eff["enable_core_heartbeat"] = out_config.enable_core_heartbeat;
+        eff["only_system_stalls"] = out_config.only_system_stalls;
         eff["enable_audio"] = out_config.enable_audio;
         eff["window_pre_ms"] = out_config.window_pre_ms;
         eff["window_post_ms"] = out_config.window_post_ms;

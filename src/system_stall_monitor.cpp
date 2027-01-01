@@ -117,6 +117,7 @@ void SystemStallMonitor::detect() noexcept {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     while (!stop_.load(std::memory_order_relaxed)) {
         if (const auto stall = gate_.on_wake(get_current_qpc())) queue_.push(*stall);
+        if (const auto pause = gate_.take_too_long()) ignored_pauses_.push(*pause);
         Sleep(1);
     }
 }

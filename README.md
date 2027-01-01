@@ -165,7 +165,7 @@ While capturing, the GUI and CLI keep the PC from going to sleep on its own; the
 
 ### Where Reports Are Saved
 
-This applies to the desktop app (GUI) only. On first launch (when there is no settings file yet), auto-save is on and reports go to a `Stuttometer Reports` folder on your Desktop. If the Desktop cannot be found or written to, they go to `%LOCALAPPDATA%\Stuttometer\Reports`. Each capture writes one session bundle (`stutto_session_*.jsonl`), and the newest 20 are kept.
+This applies to the desktop app (GUI) only. On first launch (when there is no settings file yet), only whole-PC freezes are reported (see **Only report whole-PC freezes** below), auto-save is on, and reports go to a `Stuttometer Reports` folder on your Desktop. If the Desktop cannot be found or written to, they go to `%LOCALAPPDATA%\Stuttometer\Reports`. Each capture writes one session bundle (`stutto_session_*.jsonl`), and the newest 20 are kept.
 
 To change the folder or turn auto-save off, open **Settings**. Existing settings are never changed.
 
@@ -186,6 +186,7 @@ Click **Session Summary** in the top header to inspect real-time, session-wide f
 Fine-tune interface scale, capture hotkey, pre-warmed ETW sessions, buffer capacity, pre/post capture windows, detection presets, trigger modes (hybrid/dynamic/static) with separate judder detection and loading/transition suppression toggles, audio glitch detection, system stall detection, and per-subsystem anomaly thresholds directly from the UI:
 
 - **Detect system stalls** (`--system-stall`, on by default): notices when the whole PC stops responding and makes a report on its own. When off, no stalls are detected or reported.
+- **Only report whole-PC freezes** (`--only-system-stalls`, off by default, but on after the first launch of the desktop app): reports system stalls and nothing else, so slow frames in single programs do not fill the list. Frame data still reaches the session summary. It has no effect while stall detection is off.
 - **Use core heartbeat and CPU samples** (`--core-heartbeat`, on by default): runs a small thread on every CPU core and collects CPU samples (no samples in the minimal tier), so a stall report can say whether every core stopped. It has no effect while stall detection is off.
 
 ![Stuttometer Settings Dialog](assets/settings_dialog.png)
@@ -235,6 +236,8 @@ Detection:
                                   Enable/disable system stall detection (default: enabled)
   --core-heartbeat, --no-core-heartbeat
                                   Enable/disable the core heartbeat and CPU samples that explain system stalls (default: enabled)
+  --only-system-stalls, --no-only-system-stalls
+                                  Only report whole-PC freezes; no effect without system stall detection (default: disabled)
   --audio-trigger, --no-audio     Enable/disable audio glitch trigger (default: enabled)
 
 Thresholds:
@@ -322,7 +325,7 @@ Stuttometer supports real-time event streaming via `--dump-events <path|- >`:
 
 - `--export-csv <path>` writes the retained frame pacing timeline in RFC 4180 CRLF format.
 - When `--output-dir <dir>` is specified (default `--auto-save-mode per_trigger`), Stuttometer automatically writes both `stutto_report_<count>_<qpc>.json` (Diagnostic Report JSON Schema v1.7) and `stutto_pacing_<count>_<qpc>.csv` for every trigger, applying an automated 100-file rolling retention cap per prefix. DiagnosticReport (v1.7) and BenchmarkSummary (v1.5) version independently as a matter of policy.
-- When `--auto-save-mode session_bundle` (with `--output-dir <dir>`) or `--session-file <path>` is specified, Stuttometer streams an incremental, crash-safe JSONL session bundle (`stutto_session_YYYYMMDD_HHMMSS_<pid>.jsonl` with a 20-file rolling retention cap in directory mode), flushing each report line immediately and appending a summary line on clean exit. In the GUI, **Export JSON** exports the in-memory session history, `BenchmarkSummary`, `os_build`, `config_snapshot`, and retained raw event windows for the last 8 triggers into a single JSON feedback bundle (`session_schema` v1.1). *(User annotations are supported by the schema/CLI format and are not currently exposed in the GUI Export JSON action.)*
+- When `--auto-save-mode session_bundle` (with `--output-dir <dir>`) or `--session-file <path>` is specified, Stuttometer streams an incremental, crash-safe JSONL session bundle (`stutto_session_YYYYMMDD_HHMMSS_<pid>.jsonl` with a 20-file rolling retention cap in directory mode), flushing each report line immediately and appending a summary line on clean exit. A pause longer than 5 seconds is not reported as a system stall, but while stall detection is on it leaves a line of its own (unless the PC was asleep): `{"type":"ignored_pause","time_utc":"2027-01-01T00:00:00.123Z","duration_ms":8000.1,"reason":"longer_than_5_seconds"}`, where `time_utc` is the start of the pause. In the GUI, **Export JSON** exports the in-memory session history, `BenchmarkSummary`, `os_build`, `config_snapshot`, and retained raw event windows for the last 8 triggers into a single JSON feedback bundle (`session_schema` v1.1). *(User annotations are supported by the schema/CLI format and are not currently exposed in the GUI Export JSON action.)*
 - When `--output <path>` or `--export-csv <path>` is specified without `--output-dir` (and `--max-reports` is not 1), Stuttometer emits an overwrite notice to `stderr`, warning that the file will be overwritten with the latest report or timeline on each subsequent trigger.
 - **Contributing Traces & Feedback:** See [Help Calibrate Stuttometer](#help-calibrate-stuttometer-send-a-trace) below.
 

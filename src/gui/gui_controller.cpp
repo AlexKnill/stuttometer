@@ -595,6 +595,8 @@ void GuiController::session_worker_loop(GuiConfig config) {
         trig_config.min_report_severity = config.min_report_severity;
         trig_config.dwm_min_missed_vblanks = config.dwm_min_missed_vblanks;
         trig_config.kernel_frame_stall_min_missed_vblanks = config.kernel_frame_stall_min_missed_vblanks;
+        trig_config.only_system_stalls =
+            session_helpers::reports_only_system_stalls(config.enable_system_stall, config.only_system_stalls);
 
         DisplayRefreshInfo disp_info = query_display_refresh_info(config.target_pid);
         trig_config.vblank_interval_ms = disp_info.vblank_interval_ms;
@@ -796,7 +798,8 @@ void GuiController::session_worker_loop(GuiConfig config) {
                 {"output_dir", output_dir_utf8}
             };
             session_helpers::add_stall_settings(
-                cfg_snap, config.provider_tier, config.enable_system_stall, config.enable_core_heartbeat);
+                cfg_snap, config.provider_tier, config.enable_system_stall, config.enable_core_heartbeat,
+                config.only_system_stalls);
             if (bundle_writer.open_in_dir(std::filesystem::path(config.output_dir), cfg_snap, config.redact)) {
                 std::cout << utf16_to_utf8(i18n::tr(i18n::StrId::LogAutoSaveBundleEnabled)) << "\n";
             } else {
@@ -811,6 +814,7 @@ void GuiController::session_worker_loop(GuiConfig config) {
     // Declared strictly before async_writer so it outlives async_writer.stop();
     // mutated exclusively on async_writer's single worker thread for per-trigger saves.
     IdRemapper per_trigger_remapper;
+    std::atomic<bool> pause_write_failed{false};  // the log says so, and nothing else needs it
     session_helpers::AsyncReportWriter async_writer;
     uint32_t report_count = 0;
     uint32_t loop_counter = 0;
@@ -905,7 +909,10 @@ void GuiController::session_worker_loop(GuiConfig config) {
             }
         }
 
-        if (stall_watch) stall_watch->update();
+        if (stall_watch) {
+            stall_watch->update();
+            session_helpers::note_ignored_pauses(*stall_watch, bundle_writer, async_writer, pause_write_failed);
+        }
 
         bool triggered = false;
         {
@@ -1042,7 +1049,10 @@ void GuiController::session_worker_loop(GuiConfig config) {
         std::this_thread::sleep_for(std::chrono::milliseconds(gui_constants::SESSION_LOOP_SLEEP_MS));
     }
 
-    if (stall_watch) stall_watch->stop();
+    if (stall_watch) {
+        stall_watch->stop();
+        session_helpers::note_ignored_pauses(*stall_watch, bundle_writer, async_writer, pause_write_failed);
+    }
     {
         std::lock_guard<std::mutex> lock(watcher_lifecycle_mutex_);
         watcher_stopping_ = true;

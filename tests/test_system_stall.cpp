@@ -24,13 +24,16 @@
 #include "stuttometer/correlator.hpp"
 #include "stuttometer/flight_recorder.hpp"
 #include "stuttometer/gui_config.hpp"
+#include "stuttometer/internal/async_report_writer.hpp"
 #include "stuttometer/internal/display_strings.hpp"
 #include "stuttometer/internal/keep_awake.hpp"
 #include "stuttometer/internal/redaction_utils.hpp"
 #include "stuttometer/internal/session_helpers.hpp"
+#include "stuttometer/internal/utc_time.hpp"
 #include "stuttometer/json_reporter.hpp"
 #include "stuttometer/privilege_utils.hpp"
 #include "stuttometer/session_benchmark.hpp"
+#include "stuttometer/session_bundle.hpp"
 #include "stuttometer/trigger_engine.hpp"
 
 using namespace stuttometer;
@@ -195,6 +198,137 @@ static void test_engine_stall_losing_its_claim_is_not_suppressed() {
     caller.join();
     STUTTO_ASSERT(!taken);
     STUTTO_ASSERT(engine.suppressed_trigger_count() == 0);
+}
+
+constexpr uint32_t kGamePid = 4321;
+
+// 12 smooth frames and then one of 100 ms, as DXGI presents or as kernel frames.
+static bool slow_frame(TriggerEngine& engine, bool dxgi) {
+    uint64_t qpc = get_current_qpc();
+    const auto frame = [&](double ms) {
+        qpc += ticks(ms);
+        return dxgi ? engine.on_dxgi_present(kGamePid, 1, ms, qpc) : engine.on_kernel_frame_stall(kGamePid, 1, ms, qpc);
+    };
+    for (int i = 0; i < 12; ++i) STUTTO_ASSERT(!frame(8.0));
+    return frame(100.0);
+}
+
+static void add_open_judder_episode(TriggerEngine& engine) {
+    RollingFrameStats stats{};
+    reset_frame_stats(stats, 1000);
+    for (uint64_t i = 0; i < 16; ++i) push_clean_frame(stats, 16666, 10'000'000 + i * 166'660, 0.35);
+    stats.judder_episode_active = 1;
+    stats.judder_episode_alternations = 8;
+    stats.judder_episode_max_swing_q100 = 120;
+    stats.judder_episode_start_qpc = 20'000'000;
+    stats.judder_episode_last_alt_qpc = 25'000'000;
+    engine.inject_pacing_stats_for_test((uint64_t{kGamePid} << 32) | 1, stats);
+}
+
+// Every kind of trigger except a stall. Each returns whether the engine took or produced it.
+struct OtherTrigger {
+    const char* name;
+    bool (*fire)(TriggerEngine&);
+};
+constexpr OtherTrigger kOtherTriggers[] = {
+    {"DXGI present", [](TriggerEngine& e) { return slow_frame(e, true); }},
+    {"kernel frame", [](TriggerEngine& e) { return slow_frame(e, false); }},
+    {"audio glitch", [](TriggerEngine& e) { return e.on_audio_glitch(0, 0, 1, get_current_qpc()); }},
+    {"DWM glitch", [](TriggerEngine& e) { return e.on_dwm_glitch(0, 0, 3, 50.0, get_current_qpc()); }},
+    {"judder flush", [](TriggerEngine& e) {
+        add_open_judder_episode(e);
+        return e.flush_pending_judder_episodes(26'000'000) > 0;
+    }},
+    {"judder flush to a list", [](TriggerEngine& e) {
+        add_open_judder_episode(e);
+        std::vector<TriggerEngine::FlushedTrigger> flushed;
+        const size_t count = e.flush_pending_judder_episodes(26'000'000, flushed);
+        STUTTO_ASSERT(flushed.size() == count);
+        return count > 0;
+    }},
+};
+
+static TriggerConfig only_stalls_config(bool only_system_stalls) {
+    TriggerConfig config;
+    config.target_pid = kGamePid;
+    config.only_system_stalls = only_system_stalls;
+    return config;
+}
+
+static bool counted_nothing(TriggerEngine& engine) {
+    FilteredEvent event;
+    return engine.suppressed_trigger_count() == 0 && engine.filtered_reports() == 0 &&
+           engine.filtered_stall_ms() == 0 && !engine.pop_filtered_event(event);
+}
+
+static void test_engine_only_system_stalls() {
+    std::cout << "[TEST] With only stalls wanted, nothing else is reported or counted...\n";
+    STUTTO_ASSERT(!TriggerConfig{}.only_system_stalls);
+    for (const OtherTrigger& other : kOtherTriggers) {
+        std::cout << "  " << other.name << "\n";
+        TriggerEngine normal(only_stalls_config(false), get_qpc_frequency());
+        STUTTO_ASSERT(other.fire(normal));
+
+        TriggerEngine engine(only_stalls_config(true), get_qpc_frequency());
+        STUTTO_ASSERT(!other.fire(engine));
+        STUTTO_ASSERT(engine.current_state() == TriggerState::ARMED);
+        STUTTO_ASSERT(counted_nothing(engine));
+
+        // The stall is taken, and the other trigger still counts for nothing while the engine is busy with it.
+        const SystemStall s = stall_ending_now(188.0);
+        STUTTO_ASSERT(engine.on_system_stall(s));
+        STUTTO_ASSERT(!other.fire(engine));
+        STUTTO_ASSERT(counted_nothing(engine));
+        STUTTO_ASSERT(poll_report(engine).trigger.trigger_timestamp_qpc == s.end_qpc);
+    }
+}
+
+static void test_engine_only_system_stalls_filters_nothing() {
+    std::cout << "[TEST] With only stalls wanted, small glitches are not counted as filtered...\n";
+    for (const bool only : {false, true}) {
+        TriggerConfig config = only_stalls_config(only);
+        config.kernel_frame_stall_min_missed_vblanks = 50;
+        config.dwm_min_missed_vblanks = 50;
+        TriggerEngine engine(config, get_qpc_frequency());
+        STUTTO_ASSERT(!slow_frame(engine, false));
+        STUTTO_ASSERT(!engine.on_dwm_glitch(0, 0, 3, 50.0, get_current_qpc()));
+        STUTTO_ASSERT(engine.filtered_reports() == (only ? 0u : 2u));
+    }
+}
+
+static void test_engine_only_system_stalls_keeps_the_benchmark() {
+    std::cout << "[TEST] With only stalls wanted, frames still reach the session benchmark...\n";
+    for (const bool dxgi : {true, false}) {
+        uint64_t frames[2]{};
+        for (const bool only : {false, true}) {
+            SessionBenchmark benchmark(get_qpc_frequency());
+            benchmark.retarget(kGamePid);
+            TriggerEngine engine(only_stalls_config(only), get_qpc_frequency());
+            engine.set_benchmark_sink(&benchmark);
+            // Kernel frames count from one second after the target was attached.
+            uint64_t qpc = get_current_qpc() + ticks(2000.0);
+            for (int i = 0; i < 20; ++i) {
+                qpc += ticks(8.0);
+                if (dxgi) engine.on_dxgi_present(kGamePid, 1, 8.0, qpc);
+                else engine.on_kernel_frame_stall(kGamePid, 1, 8.0, qpc);
+            }
+            frames[only] = benchmark.get_summary().total_frames;
+        }
+        STUTTO_ASSERT(frames[0] > 0);
+        STUTTO_ASSERT(frames[0] == frames[1]);
+    }
+}
+
+static void test_only_system_stalls_needs_detection() {
+    std::cout << "[TEST] Reporting only stalls has no effect without stall detection...\n";
+    using session_helpers::reports_only_system_stalls;
+    STUTTO_ASSERT(reports_only_system_stalls(true, true));
+    STUTTO_ASSERT(!reports_only_system_stalls(true, false));
+    STUTTO_ASSERT(!reports_only_system_stalls(false, false));
+    STUTTO_ASSERT(!reports_only_system_stalls(false, true));
+
+    TriggerEngine engine(only_stalls_config(reports_only_system_stalls(false, true)), get_qpc_frequency());
+    STUTTO_ASSERT(slow_frame(engine, true));
 }
 
 static const std::string kBlackoutSummary =
@@ -831,22 +965,89 @@ static void test_stall_watch_poll() {
 
 static void test_stall_settings_in_session_file() {
     std::cout << "[TEST] A session file says whether stalls and the heartbeat were on...\n";
-    const auto settings = [](const char* tier, bool stall, bool heartbeat) {
+    const auto settings = [](const char* tier, bool stall, bool heartbeat, bool only_stalls) {
         nlohmann::json snapshot = {{"provider_tier", tier}};
-        session_helpers::add_stall_settings(snapshot, tier, stall, heartbeat);
+        session_helpers::add_stall_settings(snapshot, tier, stall, heartbeat, only_stalls);
         return snapshot;
     };
-    const auto expected = [](const char* tier, bool stall, bool heartbeat) {
-        return nlohmann::json{
-            {"provider_tier", tier}, {"enable_system_stall", stall}, {"enable_core_heartbeat", heartbeat}};
+    const auto expected = [](const char* tier, bool stall, bool heartbeat, bool only_stalls) {
+        return nlohmann::json{{"provider_tier", tier},
+                              {"enable_system_stall", stall},
+                              {"enable_core_heartbeat", heartbeat},
+                              {"only_system_stalls", only_stalls}};
     };
-    STUTTO_ASSERT(settings("standard", true, true) == expected("standard", true, true));
-    STUTTO_ASSERT(settings("full", true, true) == expected("full", true, true));
-    STUTTO_ASSERT(settings("standard", true, false) == expected("standard", true, false));
-    // The heartbeat does nothing without stall detection or without CPU samples.
-    STUTTO_ASSERT(settings("standard", false, true) == expected("standard", false, false));
-    STUTTO_ASSERT(settings("minimal", true, true) == expected("minimal", true, false));
-    STUTTO_ASSERT(settings("minimal", false, false) == expected("minimal", false, false));
+    STUTTO_ASSERT(settings("standard", true, true, false) == expected("standard", true, true, false));
+    STUTTO_ASSERT(settings("full", true, true, true) == expected("full", true, true, true));
+    STUTTO_ASSERT(settings("standard", true, false, true) == expected("standard", true, false, true));
+    // The other two do nothing without stall detection, and the heartbeat nothing without CPU samples.
+    STUTTO_ASSERT(settings("standard", false, true, true) == expected("standard", false, false, false));
+    STUTTO_ASSERT(settings("minimal", true, true, true) == expected("minimal", true, false, true));
+    STUTTO_ASSERT(settings("minimal", false, false, false) == expected("minimal", false, false, false));
+}
+
+static void test_ignored_pause_is_noted() {
+    std::cout << "[TEST] A pause over 5 seconds is logged and noted in the session file...\n";
+    const std::filesystem::path path = std::filesystem::temp_directory_path() /
+        ("stutto_ignored_pause_" + std::to_string(get_current_qpc()) + ".jsonl");
+    EtwSessionManager mgr;
+    session_helpers::StallWatch watch(mgr, get_qpc_frequency(), false);
+    watch.stop();
+    SessionBundleWriter bundle;
+    std::atomic<bool> write_failed{false};
+    std::ostringstream log;
+    std::streambuf* const old_log = std::cerr.rdbuf(log.rdbuf());
+
+    // Without a session file there is only the log line.
+    const uint64_t length = ticks(8000.0);
+    const auto before = std::chrono::system_clock::now();
+    const uint64_t end = get_current_qpc();
+    watch.queue_ignored_pause_for_test({end - length, end});
+    {
+        session_helpers::AsyncReportWriter writer;
+        session_helpers::note_ignored_pauses(watch, bundle, writer, write_failed);
+    }
+    const std::string first_log = log.str();
+    log.str("");
+
+    // With one, every waiting pause is written, each once.
+    const bool opened = bundle.open(path, nlohmann::json::object(), /*redact=*/true);
+    watch.queue_ignored_pause_for_test({end - length, end});
+    watch.queue_ignored_pause_for_test({end - 2 * length, end});
+    {
+        session_helpers::AsyncReportWriter writer;
+        session_helpers::note_ignored_pauses(watch, bundle, writer, write_failed);
+        session_helpers::note_ignored_pauses(watch, bundle, writer, write_failed);
+    }
+    const std::string second_log = log.str();
+    std::cerr.rdbuf(old_log);
+    const auto after = std::chrono::system_clock::now();
+
+    std::vector<nlohmann::json> lines;  // read before the file is closed
+    {
+        std::ifstream in(path);
+        for (std::string line; std::getline(in, line);) lines.push_back(nlohmann::json::parse(line));
+    }
+    bundle.close();
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+
+    STUTTO_ASSERT(opened && !write_failed);
+    STUTTO_ASSERT(first_log.starts_with("[STALL] ") && std::count(first_log.begin(), first_log.end(), '\n') == 1);
+    STUTTO_ASSERT(first_log.find("8000.0 ms") != std::string::npos);
+    STUTTO_ASSERT(std::count(second_log.begin(), second_log.end(), '\n') == 2);
+    STUTTO_ASSERT(lines.size() == 3);
+    STUTTO_ASSERT(lines[0]["type"] == "header");
+    for (const int n : {1, 2}) {
+        const nlohmann::json& line = lines[static_cast<size_t>(n)];
+        STUTTO_ASSERT(line["type"] == "ignored_pause");
+        STUTTO_ASSERT(std::abs(line["duration_ms"].get<double>() - n * 8000.0) < 0.01);
+        // The pause began n * 8 s before it was queued. The margin covers the steps of the system clock.
+        const auto start = before - std::chrono::seconds(8 * n);
+        const auto margin = std::chrono::milliseconds(100);
+        const std::string time = line["time_utc"];
+        STUTTO_ASSERT(time >= format_utc_ms(start - margin));
+        STUTTO_ASSERT(time <= format_utc_ms(start + (after - before) + margin));
+    }
 }
 
 static TriggerInfo stall_trigger(uint64_t end_qpc, double duration_ms) {
@@ -1121,21 +1322,27 @@ static CliConfig parse_cli(const std::string& file_content, std::vector<const ch
 }
 
 static void test_stall_switches_in_gui_settings() {
-    std::cout << "[TEST] The stall switches default to on and are saved in the settings file...\n";
+    std::cout << "[TEST] The stall switches have the right defaults and are saved in the settings file...\n";
     STUTTO_ASSERT(GuiConfig{}.enable_system_stall && GuiConfig{}.enable_core_heartbeat);
+    STUTTO_ASSERT(!GuiConfig{}.only_system_stalls);
     const GuiConfig without_keys = load_gui_settings(nlohmann::json::object());
     STUTTO_ASSERT(without_keys.enable_system_stall && without_keys.enable_core_heartbeat);
+    STUTTO_ASSERT(!without_keys.only_system_stalls);
+    STUTTO_ASSERT(!load_gui_settings(nlohmann::json::parse(R"({"only_system_stalls": 1})")).only_system_stalls);  // not a boolean
 
     for (const bool stall : {false, true}) {
         GuiConfig config;
         config.enable_system_stall = stall;
         config.enable_core_heartbeat = !stall;
+        config.only_system_stalls = !stall;  // kept as chosen, though it has no effect without detection
         const nlohmann::json j = serialize_gui_settings_to_json(config, 0x70, 0, true);
         STUTTO_ASSERT(j["enable_system_stall"] == stall);
         STUTTO_ASSERT(j["enable_core_heartbeat"] == !stall);
+        STUTTO_ASSERT(j["only_system_stalls"] == !stall);
         const GuiConfig loaded = load_gui_settings(j);
         STUTTO_ASSERT(loaded.enable_system_stall == stall);
         STUTTO_ASSERT(loaded.enable_core_heartbeat == !stall);
+        STUTTO_ASSERT(loaded.only_system_stalls == !stall);
     }
 }
 
@@ -1159,6 +1366,21 @@ static void test_stall_switches_on_the_command_line() {
     STUTTO_ASSERT(is(parse_cli(on, {"--no-core-heartbeat"}), true, false));
 }
 
+static void test_only_system_stalls_on_the_command_line() {
+    std::cout << "[TEST] Reporting only stalls works as a flag and a file setting, and the flag wins...\n";
+    const std::string off = R"({"only_system_stalls": false})";
+    const std::string on = R"({"only_system_stalls": true})";
+    STUTTO_ASSERT(!CliConfig{}.only_system_stalls);
+    STUTTO_ASSERT(!parse_cli("", {}).only_system_stalls);
+    STUTTO_ASSERT(!parse_cli("{}", {}).only_system_stalls);
+    STUTTO_ASSERT(parse_cli("", {"--only-system-stalls"}).only_system_stalls);
+    STUTTO_ASSERT(!parse_cli("", {"--no-only-system-stalls"}).only_system_stalls);
+    STUTTO_ASSERT(parse_cli(on, {}).only_system_stalls);
+    STUTTO_ASSERT(!parse_cli(off, {}).only_system_stalls);
+    STUTTO_ASSERT(parse_cli(off, {"--only-system-stalls"}).only_system_stalls);
+    STUTTO_ASSERT(!parse_cli(on, {"--no-only-system-stalls"}).only_system_stalls);
+}
+
 static void test_first_run_reports_dir() {
     std::cout << "[TEST] First run reports folder...\n";
     const std::wstring fallback = L"C:\\Fallback\\Reports";
@@ -1177,10 +1399,11 @@ static void test_first_run_defaults() {
     apply_first_run_defaults(config, dir);
     STUTTO_ASSERT(config.output_dir == dir);
     STUTTO_ASSERT(config.auto_save_mode == AutoSaveMode::SESSION_BUNDLE);
+    STUTTO_ASSERT(config.only_system_stalls);
 
     nlohmann::json changed = serialize(config);
     nlohmann::json untouched = serialize(GuiConfig{});
-    for (const char* key : {"auto_save_dir", "auto_save_mode"}) {
+    for (const char* key : {"auto_save_dir", "auto_save_mode", "only_system_stalls"}) {
         changed.erase(key);
         untouched.erase(key);
     }
@@ -1195,10 +1418,14 @@ static void test_first_run_defaults() {
     deserialize_gui_settings_from_json(serialize(config), loaded, vk, mods, sound, target);
     STUTTO_ASSERT(loaded.output_dir == dir);
     STUTTO_ASSERT(loaded.auto_save_mode == AutoSaveMode::SESSION_BUNDLE);
+    STUTTO_ASSERT(loaded.only_system_stalls);
 
+    // Without a folder, only the switch changes.
     GuiConfig no_folder;
     apply_first_run_defaults(no_folder, L"");
-    STUTTO_ASSERT(serialize(no_folder) == serialize(GuiConfig{}));
+    GuiConfig only_the_switch;
+    only_the_switch.only_system_stalls = true;
+    STUTTO_ASSERT(no_folder == only_the_switch);
 }
 
 // An empty folder under the temp folder, removed afterwards.
@@ -1330,6 +1557,34 @@ static void test_stall_gap_limits() {
     STUTTO_ASSERT(gate.too_long_count() == 1);
 }
 
+static void test_stall_too_long_is_kept_once() {
+    std::cout << "[TEST] A gap over 5 seconds can be taken once...\n";
+    stuttometer::StallGate gate(kFreq);
+    STUTTO_ASSERT(!gate.take_too_long());
+    STUTTO_ASSERT(!gate.on_wake(1000));
+    STUTTO_ASSERT(!gate.take_too_long());
+    STUTTO_ASSERT(!gate.on_wake(1000 + 50'001'000));  // 5,000.1 ms
+    const auto pause = gate.take_too_long();
+    STUTTO_ASSERT(pause);
+    STUTTO_ASSERT(pause->start_qpc == 1000);
+    STUTTO_ASSERT(pause->end_qpc == 1000 + 50'001'000);
+    STUTTO_ASSERT(!gate.take_too_long());
+    STUTTO_ASSERT(gate.too_long_count() == 1);
+
+    // Exactly 5,000 ms is a stall, not an ignored pause.
+    stuttometer::StallGate limit(kFreq);
+    STUTTO_ASSERT(!limit.on_wake(1000));
+    STUTTO_ASSERT(limit.on_wake(1000 + 5000 * kMs));
+    STUTTO_ASSERT(!limit.take_too_long());
+
+    // Only the last wake counts.
+    stuttometer::StallGate late(kFreq);
+    STUTTO_ASSERT(!late.on_wake(1000));
+    STUTTO_ASSERT(!late.on_wake(1000 + 6000 * kMs));
+    STUTTO_ASSERT(!late.on_wake(1000 + 6001 * kMs));
+    STUTTO_ASSERT(!late.take_too_long());
+}
+
 static void test_stall_first_wake() {
     std::cout << "[TEST] The first wake never reports a stall...\n";
     stuttometer::StallGate gate(kFreq);
@@ -1393,6 +1648,13 @@ static void test_stall_suspend_between_wakes() {
     gate.on_suspend();
     STUTTO_ASSERT(!gate.on_wake(60'000 * kMs));
     STUTTO_ASSERT(gate.too_long_count() == 0);
+    STUTTO_ASSERT(!gate.take_too_long());
+
+    // Nor is a whole sleep and its resume between two wakes.
+    gate.on_resume(61'000 * kMs);
+    STUTTO_ASSERT(!gate.on_wake(70'000 * kMs));
+    STUTTO_ASSERT(gate.too_long_count() == 0);
+    STUTTO_ASSERT(!gate.take_too_long());
 }
 
 static void test_stall_queue() {
@@ -2089,6 +2351,7 @@ static void test_verdict_names() {
 int main() {
     test_unpack_sampled_profile();
     test_stall_gap_limits();
+    test_stall_too_long_is_kept_once();
     test_stall_first_wake();
     test_stall_suspend_and_resume();
     test_stall_grace_goes_by_gap_end();
@@ -2121,6 +2384,10 @@ int main() {
     test_engine_stall_ignores_target_and_severity();
     test_engine_stall_waits_for_audio_report();
     test_engine_stall_losing_its_claim_is_not_suppressed();
+    test_engine_only_system_stalls();
+    test_engine_only_system_stalls_filters_nothing();
+    test_engine_only_system_stalls_keeps_the_benchmark();
+    test_only_system_stalls_needs_detection();
     test_diagnosis_all_cores_silent();
     test_diagnosis_other_verdicts();
     test_held_up_text();
@@ -2144,12 +2411,14 @@ int main() {
     test_sampled_profile_event();
     test_samples_follow_the_heartbeat();
     test_stall_settings_in_session_file();
+    test_ignored_pause_is_noted();
     test_snapshot_waits_for_kernel_events();
     test_stall_watch_loss_figures();
     test_stall_analyzed_late();
     test_stall_capture_notices_missing_events();
     test_stall_switches_in_gui_settings();
     test_stall_switches_on_the_command_line();
+    test_only_system_stalls_on_the_command_line();
     test_first_run_reports_dir();
     test_first_run_defaults();
     test_writable_reports_dir();

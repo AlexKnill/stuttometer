@@ -61,6 +61,11 @@ constexpr int IDC_SET_COMBO_UI_SCALE          = 2041;
 constexpr int IDC_SET_CHK_PREWARM             = 2042;
 constexpr int IDC_SET_CHK_SYSTEM_STALL        = 2043;
 constexpr int IDC_SET_CHK_CORE_HEARTBEAT      = 2044;
+constexpr int IDC_SET_CHK_ONLY_SYSTEM_STALLS  = 2045;
+
+// Client size of the dialog at 100% scale.
+constexpr int DIALOG_BASE_W = 960;
+constexpr int DIALOG_BASE_H = 620;
 
 
 
@@ -159,6 +164,7 @@ struct SettingsDialogState {
     HWND h_edit_judder_min_alt{nullptr};
     HWND h_chk_transition_salience{nullptr};
     HWND h_chk_system_stall{nullptr};
+    HWND h_chk_only_system_stalls{nullptr};
     HWND h_chk_core_heartbeat{nullptr};
     HWND h_btn_reset{nullptr};
     HWND h_btn_cancel{nullptr};
@@ -195,6 +201,7 @@ struct SettingsDialogState {
     RECT rc_lbl_transition_salience{};
     RECT rc_lbl_prewarm{};
     RECT rc_lbl_system_stall{};
+    RECT rc_lbl_only_system_stalls{};
     RECT rc_lbl_core_heartbeat{};
 };
 
@@ -379,6 +386,7 @@ static void update_settings_dependencies(SettingsDialogState* state) {
     EnableWindow(state->h_combo_osd_pos, osd_enabled ? TRUE : FALSE);
 
     bool stall_enabled = (SendMessageW(state->h_chk_system_stall, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    EnableWindow(state->h_chk_only_system_stalls, stall_enabled ? TRUE : FALSE);
     EnableWindow(state->h_chk_core_heartbeat, stall_enabled ? TRUE : FALSE);
 
     HWND SettingsDialogState::* const advanced_controls[] = {
@@ -491,7 +499,7 @@ struct SettingsLayout {
     int p0_y{0}, p1_y{0}, p2_y{0}, p3_y{0}, p4_y{0}, p5_hint_y{0}, p6_jud_y{0}, p7_sal_y{0};
     int sm_edit_x{0}, md_edit_x{0}, j_edit_x{0}, th_pacing_w{0};
     int k1_y{0}, k2_y{0}, k3_y{0}, k4_y{0}, k5_y{0};
-    int stall_y{0}, heartbeat_y{0};
+    int stall_y{0}, only_stalls_y{0}, heartbeat_y{0};
     int col1_edit_x{0}, col2_edit_x{0}, th_edit_w{0};
     int f_y{0}, f_h{0};
     int content_h{0};
@@ -511,7 +519,7 @@ static SettingsLayout compute_settings_layout(HWND hwnd, UINT dpi, int content_w
     L.width = client_rc.right;
     L.height = client_rc.bottom;
 
-    const int target_h = scale_px(592, L.dpi);
+    const int target_h = scale_px(DIALOG_BASE_H, L.dpi);
     if (L.height < target_h) {
         L.v_scale = (std::max)(0.85, static_cast<double>(L.height) / static_cast<double>(target_h));
     }
@@ -554,7 +562,7 @@ static SettingsLayout compute_settings_layout(HWND hwnd, UINT dpi, int content_w
     L.c2_x = c_left_x;
     L.c2_y = L.scale_y(266);
     L.c2_w = L.col_w;
-    L.c2_h = L.scale_y(260);
+    L.c2_h = L.scale_y(288);
     L.p0_y = L.c2_y + L.scale_y(30);
     L.p1_y = L.c2_y + L.scale_y(58);
     L.p2_y = L.c2_y + L.scale_y(86);
@@ -572,14 +580,15 @@ static SettingsLayout compute_settings_layout(HWND hwnd, UINT dpi, int content_w
     L.c4_x = c_right_x;
     L.c4_y = L.scale_y(266);
     L.c4_w = L.col_w;
-    L.c4_h = L.scale_y(260);
+    L.c4_h = L.scale_y(288);
     L.k1_y = L.c4_y + L.scale_y(52);
     L.k2_y = L.c4_y + L.scale_y(80);
     L.k3_y = L.c4_y + L.scale_y(108);
     L.k4_y = L.c4_y + L.scale_y(136);
     L.k5_y = L.c4_y + L.scale_y(164);
     L.stall_y = L.c4_y + L.scale_y(196);
-    L.heartbeat_y = L.c4_y + L.scale_y(224);
+    L.only_stalls_y = L.c4_y + L.scale_y(224);
+    L.heartbeat_y = L.c4_y + L.scale_y(252);
     L.col1_edit_x = L.c4_x + scale_px(134, L.dpi);
     L.col2_edit_x = L.c4_x + scale_px(354, L.dpi);
     L.th_edit_w = scale_px(48, L.dpi);
@@ -635,9 +644,10 @@ static void layout_settings_controls(HWND hwnd, SettingsDialogState* state) {
     const std::wstring_view txt_sal = i18n::tr(i18n::StrId::SettingsChkSuppressTrans);
     const std::wstring_view txt_prewarm = i18n::tr(i18n::StrId::SettingsPrewarmEtw);
     const std::wstring_view txt_stall = i18n::tr(i18n::StrId::SettingsChkSystemStall);
+    const std::wstring_view txt_only = i18n::tr(i18n::StrId::SettingsChkOnlySystemStalls);
     const std::wstring_view txt_beat = i18n::tr(i18n::StrId::SettingsChkCoreHeartbeat);
 
-    SIZE sz_snd{}, sz_rd{}, sz_aud{}, sz_as{}, sz_osd{}, sz_adv{}, sz_jud{}, sz_sal{}, sz_prewarm{}, sz_stall{}, sz_beat{};
+    SIZE sz_snd{}, sz_rd{}, sz_aud{}, sz_as{}, sz_osd{}, sz_adv{}, sz_jud{}, sz_sal{}, sz_prewarm{}, sz_stall{}, sz_only{}, sz_beat{};
     GetTextExtentPoint32W(hdc, txt_snd.data(), static_cast<int>(txt_snd.size()), &sz_snd);
     GetTextExtentPoint32W(hdc, txt_rd.data(), static_cast<int>(txt_rd.size()), &sz_rd);
     GetTextExtentPoint32W(hdc, txt_aud.data(), static_cast<int>(txt_aud.size()), &sz_aud);
@@ -648,6 +658,7 @@ static void layout_settings_controls(HWND hwnd, SettingsDialogState* state) {
     GetTextExtentPoint32W(hdc, txt_sal.data(), static_cast<int>(txt_sal.size()), &sz_sal);
     GetTextExtentPoint32W(hdc, txt_prewarm.data(), static_cast<int>(txt_prewarm.size()), &sz_prewarm);
     GetTextExtentPoint32W(hdc, txt_stall.data(), static_cast<int>(txt_stall.size()), &sz_stall);
+    GetTextExtentPoint32W(hdc, txt_only.data(), static_cast<int>(txt_only.size()), &sz_only);
     GetTextExtentPoint32W(hdc, txt_beat.data(), static_cast<int>(txt_beat.size()), &sz_beat);
 
     SelectObject(hdc, old_font);
@@ -735,6 +746,8 @@ static void layout_settings_controls(HWND hwnd, SettingsDialogState* state) {
     // System stall switches, below both sub-columns
     MoveWindow(state->h_chk_system_stall, L.c4_x + scale_px(14, dpi), L.stall_y - sy + (L.ctrl_h - scale_px(18, dpi)) / 2, scale_px(18, dpi), scale_px(18, dpi), TRUE);
     state->rc_lbl_system_stall = { L.c4_x + scale_px(32, dpi), L.stall_y, (std::min<int>)(L.c4_x + scale_px(32, dpi) + static_cast<int>(sz_stall.cx) + scale_px(6, dpi), L.c4_x + L.c4_w - scale_px(14, dpi)), L.stall_y + L.ctrl_h };
+    MoveWindow(state->h_chk_only_system_stalls, L.c4_x + scale_px(14, dpi), L.only_stalls_y - sy + (L.ctrl_h - scale_px(18, dpi)) / 2, scale_px(18, dpi), scale_px(18, dpi), TRUE);
+    state->rc_lbl_only_system_stalls = { L.c4_x + scale_px(32, dpi), L.only_stalls_y, (std::min<int>)(L.c4_x + scale_px(32, dpi) + static_cast<int>(sz_only.cx) + scale_px(6, dpi), L.c4_x + L.c4_w - scale_px(14, dpi)), L.only_stalls_y + L.ctrl_h };
     MoveWindow(state->h_chk_core_heartbeat, L.c4_x + scale_px(14, dpi), L.heartbeat_y - sy + (L.ctrl_h - scale_px(18, dpi)) / 2, scale_px(18, dpi), scale_px(18, dpi), TRUE);
     state->rc_lbl_core_heartbeat = { L.c4_x + scale_px(32, dpi), L.heartbeat_y, (std::min<int>)(L.c4_x + scale_px(32, dpi) + static_cast<int>(sz_beat.cx) + scale_px(6, dpi), L.c4_x + L.c4_w - scale_px(14, dpi)), L.heartbeat_y + L.ctrl_h };
 
@@ -1067,6 +1080,7 @@ static void paint_settings_cards(HDC mem_dc, const SettingsLayout& L, SettingsDi
     DrawTextW(mem_dc, i18n::tr(i18n::StrId::SettingsChkSystemStall).data(), -1, &state->rc_lbl_system_stall, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     const bool stall_checked = (SendMessageW(state->h_chk_system_stall, BM_GETCHECK, 0, 0) == BST_CHECKED);
     SetTextColor(mem_dc, stall_checked ? COLOR_TEXT_LABEL : COLOR_TEXT_MUTED);
+    DrawTextW(mem_dc, i18n::tr(i18n::StrId::SettingsChkOnlySystemStalls).data(), -1, &state->rc_lbl_only_system_stalls, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     DrawTextW(mem_dc, i18n::tr(i18n::StrId::SettingsChkCoreHeartbeat).data(), -1, &state->rc_lbl_core_heartbeat, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 
     // Unit Labels
@@ -1218,6 +1232,9 @@ static LRESULT CALLBACK SettingsContentWindowProc(HWND hwnd, UINT uMsg, WPARAM w
                     SendMessageW(state->h_chk_system_stall, BM_SETCHECK, cur ? BST_UNCHECKED : BST_CHECKED, 0);
                     update_settings_dependencies(state);
                     InvalidateRect(hwnd, NULL, TRUE);
+                } else if (PtInRect(&state->rc_lbl_only_system_stalls, pt) && IsWindowEnabled(state->h_chk_only_system_stalls)) {
+                    BOOL cur = (SendMessageW(state->h_chk_only_system_stalls, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    SendMessageW(state->h_chk_only_system_stalls, BM_SETCHECK, cur ? BST_UNCHECKED : BST_CHECKED, 0);
                 } else if (PtInRect(&state->rc_lbl_core_heartbeat, pt) && IsWindowEnabled(state->h_chk_core_heartbeat)) {
                     BOOL cur = (SendMessageW(state->h_chk_core_heartbeat, BM_GETCHECK, 0, 0) == BST_CHECKED);
                     SendMessageW(state->h_chk_core_heartbeat, BM_SETCHECK, cur ? BST_UNCHECKED : BST_CHECKED, 0);
@@ -1448,6 +1465,7 @@ static LRESULT CALLBACK SettingsWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, 
                 *cutoff_handles[i] = create_numeric_edit(hContent, cutoff_edits[i], f_ui_bold);
             }
             state->h_chk_system_stall = create_checkbox(hContent, IDC_SET_CHK_SYSTEM_STALL, g_settings_config.enable_system_stall);
+            state->h_chk_only_system_stalls = create_checkbox(hContent, IDC_SET_CHK_ONLY_SYSTEM_STALLS, g_settings_config.only_system_stalls);
             state->h_chk_core_heartbeat = create_checkbox(hContent, IDC_SET_CHK_CORE_HEARTBEAT, g_settings_config.enable_core_heartbeat);
 
             // Frame Pacing & Dynamic Relative Trigger Controls
@@ -2025,6 +2043,7 @@ static LRESULT CALLBACK SettingsWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, 
                 SendMessageW(state->h_chk_osd, BM_SETCHECK, BST_UNCHECKED, 0);
                 SendMessageW(state->h_chk_transition_salience, BM_SETCHECK, BST_UNCHECKED, 0);
                 SendMessageW(state->h_chk_system_stall, BM_SETCHECK, BST_CHECKED, 0);
+                SendMessageW(state->h_chk_only_system_stalls, BM_SETCHECK, BST_UNCHECKED, 0);
                 SendMessageW(state->h_chk_core_heartbeat, BM_SETCHECK, BST_CHECKED, 0);
                 SendMessageW(state->h_combo_osd_pos, CB_SETCURSEL, 0, 0);
                 state->osd_duration_ms = 3500;
@@ -2336,6 +2355,7 @@ static LRESULT CALLBACK SettingsWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, 
                 g_settings_config.enable_judder_detection = (SendMessageW(state->h_chk_judder, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 g_settings_config.enable_transition_salience = (SendMessageW(state->h_chk_transition_salience, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 g_settings_config.enable_system_stall = (SendMessageW(state->h_chk_system_stall, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                g_settings_config.only_system_stalls = (SendMessageW(state->h_chk_only_system_stalls, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 g_settings_config.enable_core_heartbeat = (SendMessageW(state->h_chk_core_heartbeat, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 if (state->h_chk_prewarm) {
                     g_settings_config.prewarm_etw_sessions = (SendMessageW(state->h_chk_prewarm, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -2465,7 +2485,7 @@ void ShowSettingsDialog(HWND hParent) {
 
     const DWORD dwStyle = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
     const DWORD dwExStyle = WS_EX_DLGMODALFRAME;
-    const RECT rc = compute_centered_dialog_rect(hParent, 960, 592, dwStyle, dwExStyle);
+    const RECT rc = compute_centered_dialog_rect(hParent, DIALOG_BASE_W, DIALOG_BASE_H, dwStyle, dwExStyle);
 
     HWND hSettingsDlg = CreateWindowExW(
         dwExStyle,
@@ -2573,6 +2593,7 @@ void settings_dialog_apply_fonts(HWND hDlg) {
         { &state->h_chk_judder,               f_ui,      false },
         { &state->h_chk_transition_salience,  f_ui,      false },
         { &state->h_chk_system_stall,         f_ui,      false },
+        { &state->h_chk_only_system_stalls,   f_ui,      false },
         { &state->h_chk_core_heartbeat,       f_ui,      false },
         { &state->h_edit_judder_min_alt,      f_ui_bold, false },
         { &state->h_btn_reset,            f_ui_bold, false },

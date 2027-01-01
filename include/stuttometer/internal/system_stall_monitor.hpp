@@ -45,7 +45,7 @@ private:
 };
 
 // Owns the detector thread, which finds stalls, and one heartbeat thread per logical core.
-// start() and stop() belong to the owner's thread, and so does reading queue().
+// start() and stop() belong to the owner's thread, and so does reading queue() and ignored_pauses().
 class SystemStallMonitor {
 public:
     SystemStallMonitor(uint64_t qpc_freq, bool heartbeat_on);
@@ -61,6 +61,7 @@ public:
     void stop() noexcept;  // safe to call twice
 
     SystemStallQueue& queue() noexcept { return queue_; }
+    SystemStallQueue& ignored_pauses() noexcept { return ignored_pauses_; }  // gaps over 5 seconds, not stalls
     uint64_t start_qpc() const noexcept { return start_qpc_; }  // when detection began, 0 if it did not
     bool heartbeat_on() const noexcept { return heartbeat_on_; }
     uint64_t too_long_count() const noexcept { return gate_.too_long_count(); }
@@ -81,6 +82,7 @@ private:
     const bool heartbeat_on_;
     StallGate gate_;
     SystemStallQueue queue_;
+    SystemStallQueue ignored_pauses_;
     uint64_t start_qpc_{0};
     std::vector<Core> cores_;  // fixed before the heartbeat threads start
     std::atomic<bool> stop_{false};

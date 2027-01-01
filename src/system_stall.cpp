@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <utility>
 
 namespace stuttometer {
 namespace {
@@ -75,6 +76,7 @@ std::optional<SystemStall> StallGate::on_wake(uint64_t now_qpc) noexcept {
     const bool has_last = has_last_wake_;
     last_wake_qpc_ = now_qpc;
     has_last_wake_ = true;
+    too_long_.reset();
 
     // Read suspended_ first: once it reads false, the grace end that on_resume stored is visible.
     const bool suspended = suspended_.load(std::memory_order_acquire);
@@ -89,9 +91,14 @@ std::optional<SystemStall> StallGate::on_wake(uint64_t now_qpc) noexcept {
     if (gap < min_ticks_) return std::nullopt;
     if (gap > max_ticks_) {
         too_long_count_.fetch_add(1, std::memory_order_relaxed);
+        too_long_ = SystemStall{last, now_qpc};
         return std::nullopt;
     }
     return SystemStall{last, now_qpc};
+}
+
+std::optional<SystemStall> StallGate::take_too_long() noexcept {
+    return std::exchange(too_long_, std::nullopt);
 }
 
 void StallGate::on_suspend() noexcept {

@@ -4,6 +4,7 @@
 #include "stuttometer/internal/id_remapper.hpp"
 #include "stuttometer/session_benchmark.hpp"
 #include <nlohmann/json.hpp>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iosfwd>
@@ -20,6 +21,8 @@ namespace stuttometer {
  *     {"type":"header","bundle_schema":"1.0","tool_version":...,"started_utc":...,"config_snapshot":...}
  *   Per trigger (flushed immediately):
  *     {"type":"report","report":<DiagnosticReport JSON>}
+ *   Per pause over 5 seconds, which is not reported as a stall (flushed immediately):
+ *     {"type":"ignored_pause","time_utc":<start of the pause>,"duration_ms":...,"reason":"longer_than_5_seconds"}
  *   On clean stop:
  *     {"type":"summary","summary":<BenchmarkSummary JSON>}
  *     or for CLI (no BenchmarkSummary):
@@ -73,6 +76,8 @@ public:
     bool write_report(const DiagnosticReport& report, bool redact = false);
     bool write_summary(const BenchmarkSummary& summary, bool redact = false);
     bool write_cli_summary(uint64_t reports_total, double duration_ms);
+    // Holds no personal data, so it is the same with redaction on.
+    bool write_ignored_pause(std::chrono::system_clock::time_point start, double duration_ms);
 
     void close();
 

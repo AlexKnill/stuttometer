@@ -3,6 +3,7 @@
 #include "stuttometer/version.hpp"
 
 #include <nlohmann/json.hpp>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -809,6 +810,26 @@ static void test_phase7_config_id_remap_and_summary_latch() {
     std::cout << "  -> Phase 7 SessionBundle tests PASSED.\n";
 }
 
+static void test_ignored_pause_line() {
+    std::cout << "[TEST] Validating the ignored pause line...\n";
+    const auto path = std::filesystem::temp_directory_path() / "stutto_test_ignored_pause.jsonl";
+    const auto start = std::chrono::system_clock::from_time_t(1798761600) + std::chrono::milliseconds(123);
+    std::error_code ec;
+    for (const bool redact : {false, true}) {
+        std::filesystem::remove(path, ec);
+        stuttometer::SessionBundleWriter writer;
+        STUTTO_ASSERT(!writer.write_ignored_pause(start, 8000.1));  // no file is open
+        STUTTO_ASSERT(writer.open(path, nlohmann::json::object(), redact));
+        STUTTO_ASSERT(writer.write_ignored_pause(start, 8000.1));
+        const auto lines = read_lines(path);  // before close: the line must be flushed
+        STUTTO_ASSERT(lines.size() == 2);
+        STUTTO_ASSERT(lines[1] == R"({"type":"ignored_pause","time_utc":"2027-01-01T00:00:00.123Z",)"
+                                  R"("duration_ms":8000.1,"reason":"longer_than_5_seconds"})");
+        writer.close();
+    }
+    std::filesystem::remove(path, ec);
+}
+
 int main() {
     test_writer_header_flush_and_reopen();
     test_writer_redaction_and_cli_summary();
@@ -821,6 +842,7 @@ int main() {
     test_bundle_invalid_utf8_and_atomic_export();
     test_phase5_filename_uniqueness_append_newline_and_annotation_redaction();
     test_phase7_config_id_remap_and_summary_latch();
+    test_ignored_pause_line();
     std::cout << "[PASS] All SessionBundle tests passed!\n";
     return 0;
 }

@@ -26,6 +26,8 @@ public:
     explicit StallGate(uint64_t qpc_freq) noexcept;
 
     std::optional<SystemStall> on_wake(uint64_t now_qpc) noexcept;
+    // The gap that the last on_wake ignored for being over 5,000 ms, once. Detector thread only.
+    std::optional<SystemStall> take_too_long() noexcept;
     void on_suspend() noexcept;
     void on_resume(uint64_t now_qpc) noexcept;
 
@@ -39,6 +41,7 @@ private:
 
     uint64_t last_wake_qpc_{0};  // detector thread only
     bool has_last_wake_{false};  // detector thread only
+    std::optional<SystemStall> too_long_;  // detector thread only
 
     std::atomic<bool> suspended_{false};
     std::atomic<bool> suspend_seen_{false};  // a suspend notice since the last wake

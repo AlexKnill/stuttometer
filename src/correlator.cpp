@@ -4,6 +4,7 @@
 #include "stuttometer/internal/judder_thresholds.hpp"
 #include "stuttometer/internal/transition_thresholds.hpp"
 #include "stuttometer/internal/audio_layout.hpp"
+#include "stuttometer/internal/utc_time.hpp"
 #include <algorithm>
 #include <sstream>
 #include <iomanip>
@@ -106,19 +107,6 @@ inline void try_emplace_candidate(Vec& vec, const EtwEventRecord& rec, double of
 static std::string format_hex_address(uint64_t addr) {
     std::stringstream ss;
     ss << "0x" << std::uppercase << std::hex << std::setfill('0') << std::setw(16) << addr;
-    return ss.str();
-}
-
-static std::string get_current_utc_timestamp() {
-    auto now = std::chrono::system_clock::now();
-    auto tt = std::chrono::system_clock::to_time_t(now);
-    std::tm tm_buf{};
-    gmtime_s(&tm_buf, &tt);
-    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
-
-    std::stringstream ss;
-    ss << std::put_time(&tm_buf, "%Y-%m-%dT%H:%M:%S")
-       << "." << std::setfill('0') << std::setw(3) << ms.count() << "Z";
     return ss.str();
 }
 
@@ -599,7 +587,7 @@ DiagnosticReport CorrelationEngine::correlate(
     }
 
     DiagnosticReport report;
-    report.timestamp_utc = get_current_utc_timestamp();
+    report.timestamp_utc = format_utc_ms(std::chrono::system_clock::now());
     report.trigger = trigger;
     report.window_pre_ms = options.window_pre_ms;
     report.window_post_ms = options.window_post_ms;

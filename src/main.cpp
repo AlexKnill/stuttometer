@@ -323,6 +323,8 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
     trig_config.min_report_severity = config.min_report_severity;
     trig_config.dwm_min_missed_vblanks = config.dwm_min_missed_vblanks;
     trig_config.kernel_frame_stall_min_missed_vblanks = config.kernel_frame_stall_min_missed_vblanks;
+    trig_config.only_system_stalls = stuttometer::session_helpers::reports_only_system_stalls(
+        config.enable_system_stall, config.only_system_stalls);
 
     stuttometer::DisplayRefreshInfo disp_info = stuttometer::query_display_refresh_info(target_pid);
     trig_config.vblank_interval_ms = disp_info.vblank_interval_ms;
@@ -363,7 +365,7 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
             {"session_file", config.session_file}
         };
         stuttometer::session_helpers::add_stall_settings(
-            cfg_snap, provider_tier, config.enable_system_stall, config.enable_core_heartbeat);
+            cfg_snap, provider_tier, config.enable_system_stall, config.enable_core_heartbeat, config.only_system_stalls);
         const bool bundle_ok = !config.session_file.empty()
             ? bundle_writer.open(
                   std::filesystem::path(stuttometer::utf8_to_utf16(config.session_file)),
@@ -627,7 +629,11 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
                 stuttometer::session_helpers::drain_filtered_events(trigger_engine, *ndjson_writer, 64);
             }
 
-            if (stall_watch) stall_watch->update();
+            if (stall_watch) {
+                stall_watch->update();
+                stuttometer::session_helpers::note_ignored_pauses(
+                    *stall_watch, bundle_writer, async_writer, async_io_failed);
+            }
             const bool triggered = stall_watch
                 ? stall_watch->poll(trigger_engine, current_qpc, trigger_info, from_qpc, to_qpc)
                 : trigger_engine.poll_state(current_qpc, trigger_info, from_qpc, to_qpc);
@@ -797,7 +803,10 @@ static int run_stuttometer_cli(int argc, const char* const* argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(stuttometer::gui_constants::SESSION_LOOP_SLEEP_MS));
         }
 
-        if (stall_watch) stall_watch->stop();
+        if (stall_watch) {
+            stall_watch->stop();
+            stuttometer::session_helpers::note_ignored_pauses(*stall_watch, bundle_writer, async_writer, async_io_failed);
+        }
         watcher.stop();
 
         info << "\ninfo: [STUTTOMETER] Stopping trace sessions and cleaning up...\n";

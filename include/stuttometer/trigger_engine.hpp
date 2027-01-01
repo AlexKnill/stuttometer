@@ -113,6 +113,7 @@ struct TriggerConfig {
     bool     enable_relative_spike{true};
     bool     enable_kernel_frame_stall{true};
     bool     enable_dwm_glitch{true};
+    bool     only_system_stalls{false};  // turn away every trigger except a system stall, without counting it
 };
 
 class TriggerEngine {

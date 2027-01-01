@@ -502,6 +502,7 @@ constexpr std::array<std::wstring_view, kStrCount> kTable = {{
     /* SettingsLblMinAlt */            L"Min Alternations:",
     /* SettingsChkSuppressTrans */     L"Suppress Loading / Transition Stutters (OSD & Benchmark)",
     /* SettingsChkSystemStall */       L"Detect system stalls",
+    /* SettingsChkOnlySystemStalls */  L"Only report whole-PC freezes",
     /* SettingsChkCoreHeartbeat */     L"Use core heartbeat and CPU samples",
     /* SettingsSubCpuGpu */            L"CPU & GPU Pipeline",
     /* SettingsSubMemStorage */        L"Memory & Storage",

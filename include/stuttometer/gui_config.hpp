@@ -102,6 +102,7 @@ struct GuiConfig {
     bool enable_transition_salience{false};
     bool enable_system_stall{true};
     bool enable_core_heartbeat{true};  // heartbeat threads and CPU samples; needs enable_system_stall
+    bool only_system_stalls{false};  // report nothing else; needs enable_system_stall
 
     // In-Game OSD Toast Configuration
     bool enable_osd{false};
@@ -223,7 +224,8 @@ std::wstring first_run_reports_dir(const std::wstring& desktop, const std::wstri
 // Creates preferred and returns it if a file can be written there, otherwise returns fallback.
 std::wstring writable_reports_dir(std::wstring preferred, std::wstring fallback) noexcept;
 
-// Turns auto-save on, as one bundle per capture. Does nothing when reports_dir is empty.
+// Reports only system stalls, and turns auto-save on, as one bundle per capture. An empty reports_dir leaves auto-save
+// as it is.
 void apply_first_run_defaults(GuiConfig& config, const std::wstring& reports_dir);
 
 } // namespace stuttometer

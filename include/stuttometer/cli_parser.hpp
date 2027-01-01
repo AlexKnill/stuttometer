@@ -55,6 +55,7 @@ struct CliConfig {
     bool enable_transition_salience{false};
     bool enable_system_stall{true};
     bool enable_core_heartbeat{true};  // heartbeat threads and CPU samples; needs enable_system_stall
+    bool only_system_stalls{false};  // report nothing else; needs enable_system_stall
     std::string dump_events_path;
     size_t dump_max_mb{100};
     size_t dump_max_files{3};

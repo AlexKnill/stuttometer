@@ -1,10 +1,13 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <iomanip>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <syncstream>
@@ -16,10 +19,13 @@
 #include "stuttometer/csv_exporter.hpp"
 #include "stuttometer/etw_session.hpp"
 #include "stuttometer/flight_recorder.hpp"
+#include "stuttometer/internal/async_report_writer.hpp"
 #include "stuttometer/internal/system_stall_monitor.hpp"
+#include "stuttometer/internal/utc_time.hpp"
 #include "stuttometer/json_reporter.hpp"
 #include "stuttometer/ndjson_writer.hpp"
 #include "stuttometer/privilege_utils.hpp"
+#include "stuttometer/session_bundle.hpp"
 #include "stuttometer/system_stall.hpp"
 #include "stuttometer/trigger_engine.hpp"
 
@@ -47,14 +53,21 @@ namespace stuttometer::session_helpers {
     return etw_config;
 }
 
-// Adds the stall switches to the settings saved in a session file, as they take effect: without stall detection, or in
-// a tier without CPU samples, the heartbeat counts as off.
-inline void add_stall_settings(
-    nlohmann::json& settings, std::string_view tier, bool enable_system_stall, bool enable_core_heartbeat)
+// Whether system stalls are the only reports. Without stall detection the switch has no effect, because nothing at all
+// would be reported.
+[[nodiscard]] constexpr bool reports_only_system_stalls(bool enable_system_stall, bool only_system_stalls) noexcept {
+    return enable_system_stall && only_system_stalls;
+}
+
+// Adds the stall switches to the settings saved in a session file, as they take effect: without stall detection the
+// other two count as off, and so does the heartbeat in a tier without CPU samples.
+inline void add_stall_settings(nlohmann::json& settings, std::string_view tier, bool enable_system_stall,
+                               bool enable_core_heartbeat, bool only_system_stalls)
 {
     settings["enable_system_stall"] = enable_system_stall;
     settings["enable_core_heartbeat"] =
         make_etw_config(tier, /*enable_audio=*/false, enable_system_stall && enable_core_heartbeat).enable_kernel_profile;
+    settings["only_system_stalls"] = reports_only_system_stalls(enable_system_stall, only_system_stalls);
 }
 
 template <typename ConfigT>
@@ -198,6 +211,12 @@ struct StallEvidence {
     bool events_lost{true};       // some are missing, or their loss counts could not be read
 };
 
+// A pause over 5 seconds, which is not reported as a stall.
+struct IgnoredPause {
+    std::chrono::system_clock::time_point start;
+    double duration_ms{0.0};
+};
+
 // Stall detection for one capture. It belongs to the session loop: create it once the capture runs, and call
 // stop() before the capture ends.
 class StallWatch {
@@ -266,8 +285,24 @@ public:
                                       evidence.events_complete, lost, events_lost ? 1 : 0, events);
     }
 
+    // The oldest waiting pause that was too long for a stall report, once. Works after stop() too.
+    std::optional<IgnoredPause> take_ignored_pause() noexcept {
+        const auto pause = monitor_.ignored_pauses().peek();
+        if (!pause) return std::nullopt;
+        monitor_.ignored_pauses().pop();
+        // Reports are stamped by the system clock, so count back from there.
+        const std::chrono::duration<double, std::milli> age(
+            qpc_delta_to_ms(get_current_qpc() - pause->start_qpc, qpc_freq_));
+        const auto start = std::chrono::system_clock::now() -
+                           std::chrono::duration_cast<std::chrono::system_clock::duration>(age);
+        return IgnoredPause{start, qpc_delta_to_ms(pause->end_qpc - pause->start_qpc, qpc_freq_)};
+    }
+
     void record_loss_for_test(uint64_t qpc, LossCounts counts) noexcept { losses_.record(qpc, counts); }
     void queue_stall_for_test(const SystemStall& stall) noexcept { monitor_.queue().push(stall); }  // after stop()
+    void queue_ignored_pause_for_test(const SystemStall& pause) noexcept {  // after stop()
+        monitor_.ignored_pauses().push(pause);
+    }
 
     void stop() {
         monitor_.stop();
@@ -314,6 +349,30 @@ private:
     bool heartbeat_checked_{false};
     uint64_t taken_unreported_{0};  // taken by the engine, but its report has not begun
 };
+
+// Logs each waiting pause over 5 seconds and adds it to the session file, if one is open. Call it on every pass of the
+// session loop, and again after watch.stop() but before writer.stop(). `bundle` and `write_failed` must outlive the
+// writer's tasks; write_failed is set when a pause could not be written.
+inline void note_ignored_pauses(
+    StallWatch& watch, SessionBundleWriter& bundle, AsyncReportWriter& writer, std::atomic<bool>& write_failed)
+{
+    while (const auto pause = watch.take_ignored_pause()) {
+        std::osyncstream(std::cerr) << "[STALL] Ignored a pause of " << std::fixed << std::setprecision(1)
+                                    << pause->duration_ms << " ms that began at " << format_utc_ms(pause->start)
+                                    << ": longer than 5 seconds, so it is not reported as a system stall.\n";
+        if (!bundle.is_open()) continue;
+        const bool enqueued = writer.enqueue([ignored = *pause, &bundle, &write_failed] {
+            if (bundle.write_ignored_pause(ignored.start, ignored.duration_ms)) return;
+            std::osyncstream(std::cerr) << "[STALL] Warning: Failed to add an ignored pause to the session file.\n";
+            write_failed.store(true, std::memory_order_release);
+        });
+        if (!enqueued) {
+            std::osyncstream(std::cerr) << "[STALL] Warning: Report writer busy; an ignored pause is missing from the "
+                                        << "session file.\n";
+            write_failed.store(true, std::memory_order_release);
+        }
+    }
+}
 
 inline bool save_per_trigger_reports(
     const DiagnosticReport& report,

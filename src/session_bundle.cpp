@@ -3,6 +3,7 @@
 #include "stuttometer/ndjson_writer.hpp"
 #include "stuttometer/privilege_utils.hpp"
 #include "stuttometer/internal/redaction_utils.hpp"
+#include "stuttometer/internal/utc_time.hpp"
 #include "stuttometer/version.hpp"
 
 #include <atomic>
@@ -323,6 +324,22 @@ bool SessionBundleWriter::write_cli_summary(uint64_t reports_total, double durat
         {"duration_ms", duration_ms}
     };
     file_ << line.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) << '\n';
+    file_.flush();
+    return file_.good();
+}
+
+bool SessionBundleWriter::write_ignored_pause(std::chrono::system_clock::time_point start, double duration_ms) {
+    if (!file_.is_open()) {
+        return false;
+    }
+
+    const nlohmann::ordered_json line = {
+        {"type", "ignored_pause"},
+        {"time_utc", format_utc_ms(start)},
+        {"duration_ms", duration_ms},
+        {"reason", "longer_than_5_seconds"}
+    };
+    file_ << line.dump() << '\n';
     file_.flush();
     return file_.good();
 }

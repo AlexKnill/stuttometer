@@ -146,6 +146,7 @@ nlohmann::json serialize_gui_settings_to_json(
     j["enable_transition_salience"] = config.enable_transition_salience;
     j["enable_system_stall"] = config.enable_system_stall;
     j["enable_core_heartbeat"] = config.enable_core_heartbeat;
+    j["only_system_stalls"] = config.only_system_stalls;
 
     j["detection_preset"] = std::string(detection_preset_to_string(config.detection_preset));
     j["min_report_severity"] = std::string(report_severity_to_string(config.min_report_severity));
@@ -458,6 +459,9 @@ void deserialize_gui_settings_from_json(
         if (j.contains("enable_core_heartbeat") && j["enable_core_heartbeat"].is_boolean()) {
             out_config.enable_core_heartbeat = j["enable_core_heartbeat"].get<bool>();
         }
+        if (j.contains("only_system_stalls") && j["only_system_stalls"].is_boolean()) {
+            out_config.only_system_stalls = j["only_system_stalls"].get<bool>();
+        }
 
         if (j.contains("auto_save_dir") && j["auto_save_dir"].is_string()) {
             out_config.output_dir = utf8_to_wstring_helper(j["auto_save_dir"].get<std::string>());
@@ -535,6 +539,7 @@ std::wstring writable_reports_dir(std::wstring preferred, std::wstring fallback)
 }
 
 void apply_first_run_defaults(GuiConfig& config, const std::wstring& reports_dir) {
+    config.only_system_stalls = true;
     if (reports_dir.empty()) return;
     config.output_dir = reports_dir;
     config.auto_save_mode = AutoSaveMode::SESSION_BUNDLE;

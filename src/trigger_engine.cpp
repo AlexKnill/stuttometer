@@ -256,6 +256,10 @@ bool TriggerEngine::initiate_trigger_atomic(
     uint16_t judder_max_swing_q100,
     uint32_t audio_origin_pid
 ) noexcept {
+    if (config_.only_system_stalls && src != TriggerSource::SYSTEM_STALL) {
+        return false;
+    }
+
     // A stall is offered again later, so turning it away loses nothing.
     const auto count_suppressed = [&]() noexcept {
         if (src != TriggerSource::SYSTEM_STALL) {
@@ -723,6 +727,11 @@ bool TriggerEngine::on_kernel_frame_stall(uint32_t pid, uint32_t tid, double dur
         return false;
     }
 
+    // The checks below count what they drop, and only_system_stalls counts nothing.
+    if (config_.only_system_stalls) {
+        return false;
+    }
+
     // Symmetric suppression check before vblank floor recording (C2-1)
     if (state_.load(std::memory_order_acquire) != TriggerState::ARMED) {
         suppressed_triggers_.fetch_add(1, std::memory_order_relaxed);
@@ -775,7 +784,8 @@ bool TriggerEngine::on_kernel_frame_stall(uint32_t pid, uint32_t tid, double dur
 }
 
 bool TriggerEngine::on_dwm_glitch(uint32_t /*pid*/, uint32_t /*tid*/, uint32_t missed_vblanks, double duration_ms, uint64_t timestamp_qpc, uint8_t cpu_index, double event_vblank_ms) noexcept {
-    if (!config_.enable_dwm_glitch) {
+    // only_system_stalls is checked here too, because the checks below count what they drop.
+    if (!config_.enable_dwm_glitch || config_.only_system_stalls) {
         return false;
     }
     if (!std::isfinite(duration_ms) || duration_ms <= 0.0) {
@@ -1258,7 +1268,7 @@ double TriggerEngine::current_stream_baseline_ms_for_test(uint64_t stream_key, u
 }
 
 size_t TriggerEngine::flush_pending_judder_episodes(uint64_t end_qpc) noexcept {
-    if (!config_.enable_judder_detection) {
+    if (!config_.enable_judder_detection || config_.only_system_stalls) {
         return 0;
     }
     const uint8_t min_alts = std::max<uint8_t>(1, config_.judder_min_alternations);
@@ -1308,7 +1318,7 @@ size_t TriggerEngine::flush_pending_judder_episodes(
     uint64_t end_qpc,
     std::vector<FlushedTrigger>& out_triggers
 ) {
-    if (!config_.enable_judder_detection) {
+    if (!config_.enable_judder_detection || config_.only_system_stalls) {
         return 0;
     }
     const uint8_t min_alts = std::max<uint8_t>(1, config_.judder_min_alternations);
